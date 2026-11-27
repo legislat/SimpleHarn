@@ -153,8 +153,7 @@ models can stay on the Windows drives under `/mnt`.
    loopback only. The binary embeds no engine install path. `llama_server_exe`
    is an optional global default. A llama row may override it for its own
    fork. It never overwrites a config file that already exists. The harness
-   ignores an old `simplehar-se.json` or `simplehar.json` file and creates
-   `simpleharn.json`.
+   ignores pre-rename config files and creates `simpleharn.json`.
 
    To start it without a console window, double-click `SimpleHarn.vbs` beside the exe.
    Run `simpleharn.exe` directly when you want the live tracing console.
@@ -328,14 +327,14 @@ Found a problem or have an idea? Open an issue. Contributions are welcome; start
 - More engines and engine recipes
 - UI and user experience enhancements
 
-## Rename from SimpleHar SE
+## Product name
 
-The project shipped under the working name SimpleHar SE. An unrelated utility named
-SimpleHAR, a HAR-file viewer, already used that name. The product, binary, crate, config
-file, env names, wire identifiers, and custody dirs are now SimpleHarn. There is no
-backward compatibility and no migration. The harness ignores an old `simplehar-se.json`
-or `simplehar.json` config file. The old `SIMPLEHAR_*` environment names are inert. The
-harness never reads the old wire values or the old `.simplehar` custody dirs.
+The project shipped under an earlier working name. An unrelated HAR-file viewer utility
+already used that name. The product, binary, crate, config file, env names, wire
+identifiers, and custody dirs are now SimpleHarn. There is no backward compatibility
+and no migration. The harness ignores pre-rename config files. Pre-rename environment
+names are inert. The harness never reads the pre-rename wire values or the pre-rename
+custody dirs.
 
 ## Special thanks
 

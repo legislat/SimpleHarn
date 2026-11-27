@@ -58,8 +58,8 @@ The reply is `{"object": "list", "data": [...]}`. Each row carries `id`,
 `object: "model"`, `owned_by`, and `engine`. Evidence: `v1_models` and
 `models_are_filtered_per_listener`.
 
-`owned_by` is the string `simpleharn`. The harness never sends the pre-rename
-string `simplehar`. There is no backward compatibility for the old value, so a
+`owned_by` is the string `simpleharn`. The harness never sends a pre-rename
+value for it. There is no backward compatibility for the old value, so a
 client that branches on `owned_by` must match the new one. Evidence: the pins
 inside `models_are_filtered_per_listener` and the naming pins in
 `tests/naming_cleanup.rs`.
@@ -214,7 +214,7 @@ page claims no full OpenAI parameter coverage.
   `wrong_methods_answer_the_envelope_and_keep_the_allow_header`. The full code
   list lives in `docs/reference/API.md`.
 - The `error.type` value is `simpleharn_error`. The tests above pin it. The
-  harness never sends the pre-rename `simplehar_error` value; there is no
+  harness never sends a pre-rename value; there is no
   backward compatibility for it.
 - An admission refusal adds two wait fields at the flat top level.
   `queue_position` is a one-based integer or an explicit null.

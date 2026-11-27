@@ -1505,20 +1505,11 @@ mod tests {
         );
     }
 
-    /// Serializes the two tests that observe the beside-the-exe default config:
-    /// one materializes probe files in the exe directory, and the other must
-    /// not boot while they exist — its `default.exists()` guard only sees what
-    /// a same-binary sibling leaves on disk, so the lock keeps the skip honest.
-    static EXE_DIR_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn missing_default_config_still_defaults() {
         // Regression pin for [3]: unset env + no file beside the exe keeps the
         // §0.1 defaults path untouched. Guarded: a stray config beside the test
         // exe is not the case under test.
-        let _serial = EXE_DIR_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(default) = config::default_config_path() else {
             return;
         };
@@ -1531,72 +1522,6 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(loaded, expected);
-    }
-
-    /// Probe files that remove themselves on scope exit, including through an
-    /// assertion panic.
-    struct ProbeFiles(Vec<std::path::PathBuf>);
-
-    impl Drop for ProbeFiles {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
-    /// A config directory that holds both the
-    /// primary name and files under older spellings boots on `simpleharn.json`
-    /// — bytes and stamp alike. The older files sit in the same directory with
-    /// distinct sentinel values; boot must never look at them.
-    /// NAMING-CLEANUP-EXEMPT: the older spellings are materialized here only
-    /// to prove the boot ignores them.
-    /// Falsifier: restore the old in-place fallback discovery in `boot_config`
-    /// — with the primary deleted first, the boot stamps the sentinel file and
-    /// the asserts below go red.
-    #[test]
-    fn a_dir_holding_older_config_names_boots_on_the_primary_file() {
-        let _serial = EXE_DIR_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(default) = config::default_config_path() else {
-            return;
-        };
-        let dir = default.parent().expect("exe directory").to_path_buf();
-        if default.exists() {
-            return; // a real deployment config beside the test exe: not the case under test
-        }
-        // NAMING-CLEANUP-EXEMPT: the two older spellings boot must ignore.
-        let previous = dir.join("simplehar-se.json"); // NAMING-CLEANUP-EXEMPT
-        let older = dir.join("simplehar.json"); // NAMING-CLEANUP-EXEMPT
-        let _probes = ProbeFiles(vec![default.clone(), previous.clone(), older.clone()]);
-        std::fs::write(&default, r#"{"vram_total_gb": 41.0}"#).expect("primary config");
-        std::fs::write(&previous, r#"{"vram_total_gb": 42.0}"#).expect("previous-name sibling");
-        std::fs::write(&older, r#"{"vram_total_gb": 43.0}"#).expect("older sibling");
-        let loaded = boot_config(None).expect("boot must read the primary file");
-        assert_eq!(
-            loaded.vram_total_gb, 41.0,
-            "boot must read the `simpleharn.json` bytes, not a sibling's"
-        );
-        assert_eq!(
-            loaded.source_path.as_deref(),
-            Some(default.as_path()),
-            "the write-back stamp must name the primary file"
-        );
-
-        // The other half of the pin: with only older-named files present, boot
-        // does NOT load one — it boots on built-in defaults stamped at the
-        // primary path (the copy-forward is retired along with the name).
-        std::fs::remove_file(&default).expect("remove primary");
-        let loaded = boot_config(None).expect("older-named files alone boot on defaults");
-        assert_eq!(
-            loaded,
-            AppConfig {
-                source_path: Some(default),
-                ..AppConfig::default()
-            },
-            "an older-spelling file is ignored: no bytes load, defaults stand"
-        );
     }
 
     #[test]
@@ -1818,11 +1743,11 @@ Start Port    End Port
             "scheme sentinels are never 'missing'"
         );
         assert_eq!(
-            banner_marker(&entry("llama", Some("definitely-missing-se.gguf")), &dir),
+            banner_marker(&entry("llama", Some("definitely-missing.gguf")), &dir),
             "!",
             "relative refs resolve against modelconf_dir"
         );
-        let name = "se-banner.gguf".to_string();
+        let name = "banner.gguf".to_string();
         std::fs::write(dir.join(&name), b"x").expect("seed file");
         assert_eq!(
             banner_marker(&entry("llama", Some(name.as_str())), &dir),

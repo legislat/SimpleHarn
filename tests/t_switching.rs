@@ -1,5 +1,5 @@
 //! T1–T14 — the model-switching test plan, ported from
-//! `base-archive/TEST-SWITCHING.md` to the SE stack (v1.0 scope: llama engines
+//! `base-archive/TEST-SWITCHING.md` to the harness stack (v1.0 scope: llama engines
 //! only; strata/ninfer arrive with their templates).
 //!
 //! Operator-gated: every test is `#[ignore]`d; run with
@@ -9,9 +9,9 @@
 //! - listeners are per-category (WORK 8708 control, RP 8709, AUX 8710, EMB 8711);
 //!   the 8016-engine/8017-bonsai listeners do not exist (bonsai scrapped);
 //! - strata/ninfer cases are `SKIP` (no templates in v0 — §0.4);
-//! - T11 (external adoption) is `SKIP` — adoption is scrapped in SE, the
+//! - T11 (external adoption) is `SKIP` — adoption is scrapped in the harness, the
 //!   externals display list lands past v1.0;
-//! - restart expectations follow SE's no-state-restore non-goal: after a
+//! - restart expectations follow the harness's no-state-restore non-goal: after a
 //!   harness kill, Job Objects guarantee zero orphan engines and boot starts
 //!   with empty slots (v3.3 expected the model back);
 //! - `{}` is the explicit unload-all (v3.3 semantics); only *garbage*
@@ -939,7 +939,7 @@ async fn t03_same_slot_replacements() {
     let (status, body) = harness.chat(CONTROL, Some("work06b")).await;
     assert_eq!(status, 200, "{body}");
 
-    // 3.5 (adapted to SE): A loads, and B is posted only AFTER A is seen still loading;
+    // 3.5 (adapted to the harness): A loads, and B is posted only AFTER A is seen still loading;
     // final slot = B, and nothing in the ledger is a fault.
     //
     // Posting the pair blind makes the winner a coin-flip on arrival order: the 409
@@ -1126,7 +1126,7 @@ async fn t06_eviction_matrix() {
         );
     }
 
-    // SE ledger: rp31 (29) + aux31 (29) = 58 ledger, free 10; work31 needs 29
+    // Harness ledger: rp31 (29) + aux31 (29) = 58 ledger, free 10; work31 needs 29
     // -> deficit 19 -> one 29 GiB victim is sufficient, and both candidates cost the
     // same. The tie must fall to disposability: AUX may be evicted by WORK and RP, RP
     // only by WORK, so AUX is the one released and RP survives. RP is NOT protected
@@ -1209,7 +1209,7 @@ async fn t07_admission_failure() {
     assert!(message.contains("blocked by"), "{message}");
 
     // 7.2 (adapted): after freeing VRAM the same load succeeds; the fresh job
-    // carries no error (SE's error history is the per-job ledger).
+    // carries no error (the harness's error history is the per-job ledger).
     harness
         .post(
             &format!("{CONTROL}/har/unload"),
@@ -1388,7 +1388,7 @@ async fn t10_crash_resilience() {
     let harness = Harness::spawn("t10").await;
 
     // 10.1: kill the engine mid-serving; the next chat triggers one
-    // restart-and-retry and answers 200 (built in SE).
+    // restart-and-retry and answers 200 (built in the harness).
     let (status, _) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "work06" }))
         .await;
@@ -1460,7 +1460,7 @@ fn llama_server_count_global() -> usize {
 #[tokio::test]
 #[ignore = "operator-gated"]
 async fn t11_external_interplay() {
-    println!("T11 SKIP: adoption is scrapped in SE (operator 2026-10-24); externals are a display list landing past v1.0 (Step 13).");
+    println!("T11 SKIP: adoption is scrapped in the harness (operator 2026-10-24); externals are a display list landing past v1.0 (Step 13).");
 }
 
 // ---------------------------------------------------------------- T12
@@ -1623,7 +1623,7 @@ async fn t13_security_guards() {
             )
             .await;
         assert_eq!(status, 415, "{listener} content-type guard");
-        // 13.2 (SE): hostname Host -> 400 (DNS-rebinding guard).
+        // 13.2 (harness): hostname Host -> 400 (DNS-rebinding guard).
         let response = harness
             .http
             .get(listener.replace("127.0.0.1", "localhost"))
@@ -1632,7 +1632,7 @@ async fn t13_security_guards() {
             .await
             .expect("request");
         assert_eq!(response.status().as_u16(), 400, "{listener} host guard");
-        // 13.3 (SE): foreign Origin on a mutating POST -> 403.
+        // 13.3 (harness): foreign Origin on a mutating POST -> 403.
         let response = harness
             .http
             .post(format!("{listener}/v1/chat/completions"))

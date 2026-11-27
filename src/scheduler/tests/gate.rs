@@ -159,7 +159,7 @@ fn a_different_model_still_supersedes_the_parked_one() {
 
 /// Port separation ("8003-8005 are manual only"): a ninfer row
 /// borrowing a manual number as its container-internal port is refused before
-/// spawn, the SE internal default (8808) arms like any ordinary row,
+/// spawn, the container-internal default (8808) arms like any ordinary row,
 /// and the rescan twin names the key on the page before any load tries.
 #[tokio::test]
 async fn a_borrowed_internal_port_is_refused_at_the_gate_and_reported_at_rescan() {

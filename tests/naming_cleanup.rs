@@ -1,15 +1,7 @@
 //! Naming tripwire: one name everywhere. No code-side scope file
 //! (`src`, `tests`, `scripts`, `examples`, `.github`) may carry an older
-//! product spelling; the operator ruled on a single product name.
-//!
-//! Two occurrence classes stay legal:
-//! - Legacy machine-path bans: names of the operator's old install, backup,
-//!   staging and checkout directories. They are publication blocklist and
-//!   exemption patterns (they must keep catching leaks of those paths), not
-//!   product names — each lives in a script blocklist line that carries one
-//!   of those directory shapes.
-//! - Lines marked `NAMING-CLEANUP-EXEMPT`: pins that materialize an older
-//!   spelling precisely to prove it is inert.
+//! product spelling; the operator ruled on a single product name and ruled
+//! the purge absolute on 2026-11-27. There is no exemption class.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -26,26 +18,9 @@ const SCAN_EXTENSIONS: [&str; 11] = [
 /// Directory names the walk never enters.
 const SKIPPED_DIRS: [&str; 2] = ["target", "node_modules"];
 
-/// The line marker that exempts a legacy-name pin (see module docs).
-const EXEMPT_MARKER: &str = "NAMING-CLEANUP-EXEMPT";
-
 /// Assembled at runtime so this file carries no contiguous older spelling.
 fn legacy_stem() -> String {
     ["simple", "har"].concat()
-}
-
-/// Lowercase line fragments that mark a security or publication machine-path
-/// ban: the old install/backup/staging/checkout directory names. They keep
-/// their text on purpose so the blocklists still catch leaks.
-fn machine_path_ban_fragments() -> Vec<String> {
-    let stem = legacy_stem();
-    vec![
-        format!("{stem}-se-backups"),
-        format!("{stem}-se_release"),
-        format!("{stem}-se_test"),
-        format!(r"c:\\inference\\{stem}-se"),
-        format!(r"c:/inference/{stem}-se"),
-    ]
 }
 
 fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -73,26 +48,17 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// Returns the offending excerpts of one line: every case-insensitive
-/// contiguous occurrence of the old stem that is not the current name, the
-/// machine-path bans, or an exempted pin line.
+/// contiguous occurrence of the old stem that is not the current name.
 fn offending_occurrences(line: &str) -> Vec<String> {
     let lower = line.to_lowercase();
     let stem = legacy_stem();
     let mut hits = Vec::new();
-    if line.contains(EXEMPT_MARKER) {
-        return hits;
-    }
-    let ban_fragments = machine_path_ban_fragments();
-    let line_is_machine_path_ban = ban_fragments
-        .iter()
-        .any(|fragment| lower.contains(fragment));
     let mut from = 0;
     while let Some(offset) = lower[from..].find(&stem) {
         let at = from + offset;
         let after = &lower[at + stem.len()..];
         let is_current = after.starts_with('n');
-        let is_machine_path = line_is_machine_path_ban && after.starts_with("-se");
-        if !is_current && !is_machine_path {
+        if !is_current {
             let excerpt: String = line.chars().take(120).collect();
             hits.push(excerpt.trim().to_string());
             break;
@@ -132,8 +98,7 @@ fn no_older_product_spelling_survives_in_the_code_side() {
 
     assert!(
         violations.is_empty(),
-        "found {} line(s) carrying an older product spelling outside the machine-path \
-         bans and the marked inertness pins:\n{}",
+        "found {} line(s) carrying an older product spelling:\n{}",
         violations.len(),
         violations.join("\n")
     );

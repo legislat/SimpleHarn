@@ -649,7 +649,7 @@ mod tests {
             "the knob must read through the single centralized reader, not a raw name: {body}"
         );
         assert!(
-            !body.contains(r#"env::var("SIMPLEHAR"#), // NAMING-CLEANUP-EXEMPT: shared prefix guards both spellings
+            !body.contains("env::var("),
             "a raw env read in init bypasses the centralized reader: {body}"
         );
     }

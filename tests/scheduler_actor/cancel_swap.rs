@@ -416,7 +416,7 @@ async fn unload_all_clears_every_category_and_cancels_inflight() {
 
 #[tokio::test]
 async fn control_plane_answers_while_a_slow_load_runs() {
-    // A1: v3.3 held a global lock through wait_ready; SE must not.
+    // A1: v3.3 held a global lock through wait_ready; the harness must not.
     let (handle, _runtime) = harness(
         config(10),
         &[

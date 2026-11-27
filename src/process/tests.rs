@@ -506,7 +506,7 @@ async fn a_fake_python_basalt_launch_serves_the_verified_id_end_to_end() {
             ("basalt_cwd", dir.to_str().expect("utf-8")),
         ]),
     };
-    // Ephemeral loopback port: bind, read, release (the SE test rule: no
+    // Ephemeral loopback port: bind, read, release (the harness test rule: no
     // protected port, no fixed bind).
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
@@ -1211,12 +1211,16 @@ fn boot_reclaim_touches_only_catalog_owned_names() {
     // Reaping stays ownership-scoped (§5): a running container is reclaimed only
     // when the operator's own ModelConf declares that exact name — never by
     // prefix, never by wildcard. `someone-elses-container` never appears.
-    let present: Vec<String> = ["SE-nin-bonsai", "ninfer-bonsai", "someone-elses-container"]
-        .map(String::from)
-        .to_vec();
-    let claims = claims_with(&["SE-nin-bonsai"]);
-    let plan = reclaim_plan(&present, &[candidate("ninfer", "SE-nin-bonsai")], &claims);
-    assert_eq!(verdicts(&plan), vec![("SE-nin-bonsai", None)]);
+    let present: Vec<String> = [
+        "harn-nin-bonsai",
+        "ninfer-bonsai",
+        "someone-elses-container",
+    ]
+    .map(String::from)
+    .to_vec();
+    let claims = claims_with(&["harn-nin-bonsai"]);
+    let plan = reclaim_plan(&present, &[candidate("ninfer", "harn-nin-bonsai")], &claims);
+    assert_eq!(verdicts(&plan), vec![("harn-nin-bonsai", None)]);
     assert!(reclaim_plan(&present, &[], &claims).is_empty());
 }
 
@@ -1495,22 +1499,22 @@ async fn a_failed_container_spawn_leaves_no_claim() {
     let runtime = ProcessRuntime::new().with_claims_ledger(&ledger);
     let error = runtime
         .spawn(
-            &client_spec("no-such-engine-program-se.exe", &[], "se-probe-1"),
-            container_ticket(18_281, "se-probe-1"),
+            &client_spec("no-such-engine-program.exe", &[], "probe-1"),
+            container_ticket(18_281, "probe-1"),
         )
         .await
         .expect_err("a program that does not exist cannot spawn");
     assert!(
         matches!(&error, SpawnError::SpawnFailed { reason }
-                if reason.contains("no-such-engine-program-se.exe")),
+                if reason.contains("no-such-engine-program.exe")),
         "{error}"
     );
     assert!(
-        !runtime.claimed("se-probe-1"),
+        !runtime.claimed("probe-1"),
         "a spawn that never happened must leave no ownership evidence"
     );
     assert!(
-        !ContainerClaims::load(&ledger).contains("se-probe-1"),
+        !ContainerClaims::load(&ledger).contains("probe-1"),
         "and nothing of it may reach the persisted ledger"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1541,9 +1545,9 @@ async fn a_post_spawn_failure_leaves_no_claim() {
             &client_spec(
                 "cmd.exe",
                 &["/c", &format!("echo done > {}", first_act.display())],
-                "se-probe-2",
+                "probe-2",
             ),
-            container_ticket(18_282, "se-probe-2"),
+            container_ticket(18_282, "probe-2"),
         )
         .await
         .expect_err("the injected job failure must fail the spawn");
@@ -1561,11 +1565,11 @@ async fn a_post_spawn_failure_leaves_no_claim() {
         "the reported-failed child must never have run its first act"
     );
     assert!(
-        !runtime.claimed("se-probe-2"),
+        !runtime.claimed("probe-2"),
         "the mint happens only after the seal, so the ledger never saw the name"
     );
     assert!(
-        !ContainerClaims::load(&ledger).contains("se-probe-2"),
+        !ContainerClaims::load(&ledger).contains("probe-2"),
         "including on disk, where the boot reclaim reads it"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1582,18 +1586,18 @@ async fn a_started_client_mints_the_claim_the_reaps_depend_on() {
     let runtime = ProcessRuntime::new().with_claims_ledger(&ledger);
     let spawned = runtime
         .spawn(
-            &client_spec("cmd.exe", &["/c", "exit 0"], "se-probe-3"),
-            container_ticket(18_283, "se-probe-3"),
+            &client_spec("cmd.exe", &["/c", "exit 0"], "probe-3"),
+            container_ticket(18_283, "probe-3"),
         )
         .await
         .expect("cmd.exe starts as a stand-in client");
     assert_eq!(spawned.port, 18_283);
     assert!(
-        runtime.claimed("se-probe-3"),
+        runtime.claimed("probe-3"),
         "a started client is exactly what the ledger records"
     );
     assert!(
-        ContainerClaims::load(&ledger).contains("se-probe-3"),
+        ContainerClaims::load(&ledger).contains("probe-3"),
         "and persists for the next boot to read"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1620,7 +1624,7 @@ async fn a_spawned_engine_resumes_and_runs() {
             &client_spec(
                 "cmd.exe",
                 &["/c", &format!("echo done > {}", first_act.display())],
-                "se-resume",
+                "resume",
             ),
             ticket.clone(),
         )
@@ -1676,7 +1680,7 @@ async fn a_custodied_launch_records_then_a_release_clears_the_sidecar() {
             &custodied_spec(
                 "cmd.exe",
                 &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-custody",
+                "custody",
             ),
             ticket.clone(),
         )
@@ -1690,7 +1694,7 @@ async fn a_custodied_launch_records_then_a_release_clears_the_sidecar() {
             pid: spawned.pid,
             start_token: recorded[0].start_token,
             port: 18_291,
-            instance: "se-custody".to_string(),
+            instance: "custody".to_string(),
             engine: "strata".to_string(),
             claimed_at_ms: recorded[0].claimed_at_ms,
             boot_id: recorded[0].boot_id.clone(),
@@ -1749,14 +1753,14 @@ async fn a_failed_custodied_spawn_leaves_no_sidecar_entry() {
     let runtime = ProcessRuntime::new().with_custody_ledger(&sidecar);
     let error = runtime
         .spawn(
-            &custodied_spec("no-such-engine-program-se.exe", &[], "se-custody-1"),
+            &custodied_spec("no-such-engine-program.exe", &[], "custody-1"),
             child_ticket(18_292),
         )
         .await
         .expect_err("a program that does not exist cannot spawn");
     assert!(
         matches!(&error, SpawnError::SpawnFailed { reason }
-                if reason.contains("no-such-engine-program-se.exe")),
+                if reason.contains("no-such-engine-program.exe")),
         "{error}"
     );
     assert!(runtime.custody_entries().is_empty());
@@ -1767,7 +1771,7 @@ async fn a_failed_custodied_spawn_leaves_no_sidecar_entry() {
         .with_injected_job_failure();
     let error = runtime
         .spawn(
-            &custodied_spec("cmd.exe", &["/c", "exit 0"], "se-custody-2"),
+            &custodied_spec("cmd.exe", &["/c", "exit 0"], "custody-2"),
             child_ticket(18_293),
         )
         .await
@@ -1816,10 +1820,10 @@ async fn a_blocked_release_poller_may_not_remove_the_successor_that_took_its_por
         .with_custody_ledger(&sidecar)
         .with_release_gate(Arc::clone(&gate));
     let port = 18_296;
-    let old = container_ticket(port, "se-race-old");
+    let old = container_ticket(port, "race-old");
     runtime
         .spawn(
-            &client_spec("cmd.exe", &["/c", "exit 0"], "se-race-old"),
+            &client_spec("cmd.exe", &["/c", "exit 0"], "race-old"),
             old.clone(),
         )
         .await
@@ -1842,14 +1846,14 @@ async fn a_blocked_release_poller_may_not_remove_the_successor_that_took_its_por
     // name (the stolen-claim shape) and custodied (the stolen-record shape).
     let successor = SpawnTicket {
         generation: 2,
-        ..container_ticket(port, "se-race-new")
+        ..container_ticket(port, "race-new")
     };
     runtime
         .spawn(
             &custodied_spec(
                 "cmd.exe",
                 &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-race-new",
+                "race-new",
             ),
             successor.clone(),
         )
@@ -1881,18 +1885,18 @@ async fn a_blocked_release_poller_may_not_remove_the_successor_that_took_its_por
             !entry.terminated,
             "a retired ticket's poller may not speak for the successor's lifetime"
         );
-        assert_eq!(entry.container.as_deref(), Some("se-race-new"));
+        assert_eq!(entry.container.as_deref(), Some("race-new"));
         assert!(
                 entry.child.try_wait().expect("child status").is_none(),
                 "the successor's job object stays open: dropping the entry would have let KILL_ON_JOB_CLOSE take its tree"
             );
     }
     assert!(
-        runtime.claimed("se-race-new"),
+        runtime.claimed("race-new"),
         "the successor's container claim is not the retired ticket's to end"
     );
     assert!(
-        runtime.claimed("se-race-old"),
+        runtime.claimed("race-old"),
         "the retired ticket's own claim stays for the boot reclaim: no removal ran here either"
     );
     let entries = runtime.custody_entries();
@@ -1926,13 +1930,13 @@ async fn an_unconfirmed_container_reap_holds_the_release_of_its_port() {
     let ledger = dir.join("ninfer-claims.json");
     let runtime = ProcessRuntime::new().with_claims_ledger(&ledger);
     let port = 18_297;
-    let ticket = container_ticket(port, "se-unreaped");
+    let ticket = container_ticket(port, "unreaped");
     runtime
         .spawn(
             &client_spec(
                 "cmd.exe",
                 &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-unreaped",
+                "unreaped",
             ),
             ticket.clone(),
         )
@@ -1953,7 +1957,7 @@ async fn an_unconfirmed_container_reap_holds_the_release_of_its_port() {
         );
     }
     assert!(
-        runtime.claimed("se-unreaped"),
+        runtime.claimed("unreaped"),
         "the claim must ride to the release timeout and the next boot reclaim"
     );
     assert_eq!(
@@ -1982,7 +1986,7 @@ async fn an_unconfirmed_container_reap_holds_the_release_of_its_port() {
         "port refused + reap confirmed is the same evidence the boot path demands"
     );
     assert!(
-        !runtime.claimed("se-unreaped"),
+        !runtime.claimed("unreaped"),
         "a confirmed reap ends the claim as it always did"
     );
     assert_eq!(
@@ -2015,20 +2019,16 @@ fn reap_asked(seam: &ReapSeam) -> Vec<String> {
 #[cfg(windows)]
 #[tokio::test]
 async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
-    let dir = crate::testutil::temp_dir("release-rearm");
+    let dir = crate::testutil::temp_dir("relearearm");
     let ledger = dir.join("ninfer-claims.json");
     let (runtime, seam) = ProcessRuntime::new()
         .with_claims_ledger(&ledger)
         .with_reap_seam(&[false, true, true]);
     let port = 18_298;
-    let t = container_ticket(port, "se-rearm");
+    let t = container_ticket(port, "rearm");
     runtime
         .spawn(
-            &client_spec(
-                "cmd.exe",
-                &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-rearm",
-            ),
+            &client_spec("cmd.exe", &["/c", "ping", "-n", "30", "127.0.0.1"], "rearm"),
             t.clone(),
         )
         .await
@@ -2039,7 +2039,7 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
         .expect("the first kill carries the reap duty");
     assert_eq!(
         reap_asked(&seam),
-        vec!["se-rearm".to_string()],
+        vec!["rearm".to_string()],
         "the first kill's duty ran once, and the seam reports it failed"
     );
     for poll in 0..3 {
@@ -2053,11 +2053,11 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
     }
     assert_eq!(
         reap_asked(&seam),
-        vec!["se-rearm".to_string()],
+        vec!["rearm".to_string()],
         "REV7-01: a passive release poll must never retry the reap"
     );
     assert!(
-        runtime.claimed("se-rearm"),
+        runtime.claimed("rearm"),
         "the claim rides on through the hold"
     );
 
@@ -2067,7 +2067,7 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
         .expect("an explicit re-kill re-arms the unconfirmed duty");
     assert_eq!(
         reap_asked(&seam),
-        vec!["se-rearm".to_string(); 2],
+        vec!["rearm".to_string(); 2],
         "the re-kill ran the reap again"
     );
     runtime
@@ -2076,7 +2076,7 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
         .expect("the third kill meets a CONFIRMED reap");
     assert_eq!(
             reap_asked(&seam),
-            vec!["se-rearm".to_string(); 2],
+            vec!["rearm".to_string(); 2],
             "a confirmed reap retires the duty forever (review, 2026-10-26): the third scripted verdict stayed unconsumed"
         );
 
@@ -2088,7 +2088,7 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
         "kill recorded the re-kill's confirmed verdict: the same evidence now releases"
     );
     assert!(
-        !runtime.claimed("se-rearm"),
+        !runtime.claimed("rearm"),
         "the confirmed release ends the claim the failed reap had kept"
     );
     assert_eq!(runtime.engine_count(), 0, "and the slot is free again");
@@ -2103,19 +2103,19 @@ async fn an_explicit_rekill_rearms_only_an_unconfirmed_container_reap() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_kill_with_a_confirmed_reap_releases_the_container_slot() {
-    let dir = crate::testutil::temp_dir("release-confirmed");
+    let dir = crate::testutil::temp_dir("releaconfirmed");
     let ledger = dir.join("ninfer-claims.json");
     let (runtime, seam) = ProcessRuntime::new()
         .with_claims_ledger(&ledger)
         .with_reap_seam(&[true]);
     let port = 18_299;
-    let t = container_ticket(port, "se-confirmed");
+    let t = container_ticket(port, "confirmed");
     runtime
         .spawn(
             &client_spec(
                 "cmd.exe",
                 &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-confirmed",
+                "confirmed",
             ),
             t.clone(),
         )
@@ -2127,7 +2127,7 @@ async fn a_kill_with_a_confirmed_reap_releases_the_container_slot() {
         .expect("the kill's scripted reap reports docker-confirmed");
     assert_eq!(
         reap_asked(&seam),
-        vec!["se-confirmed".to_string()],
+        vec!["confirmed".to_string()],
         "kill carried the duty for exactly this name"
     );
     assert!(
@@ -2138,7 +2138,7 @@ async fn a_kill_with_a_confirmed_reap_releases_the_container_slot() {
         "kill wrote the true verdict: the first poll must confirm"
     );
     assert!(
-        !runtime.claimed("se-confirmed"),
+        !runtime.claimed("confirmed"),
         "a kill-confirmed reap ends the claim as before"
     );
     assert_eq!(runtime.engine_count(), 0, "and the release clears the slot");
@@ -2157,19 +2157,19 @@ async fn a_kill_with_a_confirmed_reap_releases_the_container_slot() {
 #[cfg(windows)]
 #[tokio::test]
 async fn an_unclaimed_container_slot_releases_on_plain_port_evidence() {
-    let dir = crate::testutil::temp_dir("release-noclaim");
+    let dir = crate::testutil::temp_dir("releanoclaim");
     let ledger = dir.join("ninfer-claims.json");
     let (runtime, seam) = ProcessRuntime::new()
         .with_claims_ledger(&ledger)
         .with_reap_seam(&[true]);
     let port = 18_300;
-    let t = container_ticket(port, "se-noclaim");
+    let t = container_ticket(port, "noclaim");
     runtime
         .spawn(
             &client_spec(
                 "cmd.exe",
                 &["/c", "ping", "-n", "30", "127.0.0.1"],
-                "se-noclaim",
+                "noclaim",
             ),
             t.clone(),
         )
@@ -2182,7 +2182,7 @@ async fn an_unclaimed_container_slot_releases_on_plain_port_evidence() {
         .claims
         .lock()
         .expect("container claim ledger lock")
-        .unclaim("se-noclaim");
+        .unclaim("noclaim");
     runtime
         .kill(&t)
         .await
@@ -2204,7 +2204,7 @@ async fn an_unclaimed_container_slot_releases_on_plain_port_evidence() {
         "the slot is not burned until boot (REV7-02)"
     );
     assert!(
-        !ContainerClaims::load(&ledger).contains("se-noclaim"),
+        !ContainerClaims::load(&ledger).contains("noclaim"),
         "and the release wrote nothing for a name the ledger never held"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -2813,7 +2813,7 @@ async fn the_fit_probe_answers_stdout_when_the_tool_answers_and_none_when_it_can
     );
 }
 
-/// Fake status fixtures on an ephemeral port (the SE fake-server rule, same
+/// Fake status fixtures on an ephemeral port (the harness fake-server rule, same
 /// posture as `serve_health` in `engine/mod.rs`): one route answers JSON,
 /// one answers plain text. No engine, no protected port.
 async fn serve_status_fixtures() -> u16 {

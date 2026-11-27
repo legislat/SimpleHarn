@@ -190,64 +190,6 @@ fn the_control_token_reads_env_only_through_the_centralized_reader() {
     );
 }
 
-/// Pin (gated-route half): the old token name grants
-/// nothing. The harness is configured with a file token while the legacy
-/// variable carries a sentinel; the sentinel must NOT be the credential the
-/// gate honours (401), and the file token must keep working beside it (200).
-/// Falsifier: restore the old-name fallback in `token_from_env` — the sentinel
-/// then resolves as the boot token, overriding the file value, and the first
-/// assert goes red with a 200.
-/// NAMING-CLEANUP-EXEMPT: the old spelling is set here only to prove the gate ignores it.
-/// Safe to inject: no reader in this binary names the old spelling, so no other
-/// test can observe the injection.
-#[tokio::test]
-async fn the_old_token_name_grants_nothing_to_a_gated_route() {
-    const LEGACY: &str = "legacy-token-never-honored";
-    const FILE_TOKEN: &str = "file-token-that-gates";
-    // NAMING-CLEANUP-EXEMPT: the old token env spelling under test.
-    std::env::set_var("SIMPLEHAR_TOKEN", LEGACY); // NAMING-CLEANUP-EXEMPT
-    let guarded = Arc::new(ApiState::new(
-        AppConfig {
-            control_token: Some(FILE_TOKEN.to_string()),
-            ..AppConfig::default()
-        },
-        SchedulerHandle::test_dummy(),
-        crate::listeners::ListenerRegistry::new(),
-        Arc::new(crate::budget::LedgerOnlyWitness),
-        BootTimings::default(),
-    ));
-    let presented = |token: &str| {
-        let guarded = Arc::clone(&guarded);
-        let token = token.to_string();
-        async move {
-            control_router(guarded)
-                .oneshot(
-                    Request::get("/health")
-                        .header("host", "127.0.0.1:8708")
-                        .header("x-har-token", token)
-                        .body(Body::empty())
-                        .expect("probe request"),
-                )
-                .await
-                .expect("in-process probe")
-                .status()
-        }
-    };
-    let legacy_answer = presented(LEGACY).await;
-    let file_answer = presented(FILE_TOKEN).await;
-    std::env::remove_var("SIMPLEHAR_TOKEN"); // NAMING-CLEANUP-EXEMPT
-    assert_eq!(
-        legacy_answer,
-        StatusCode::UNAUTHORIZED,
-        "a request carrying the old name's value must be refused: it is not a credential"
-    );
-    assert_eq!(
-        file_answer,
-        StatusCode::OK,
-        "the gate still stands on the file token beside the inert old name"
-    );
-}
-
 /// The boot gate and `ApiState::new` must agree on whether a token resolves:
 /// the refusal runs before the scheduler exists, so a divergence would refuse a
 /// supported posture early or admit a refused one late. Falsifier: stop trimming

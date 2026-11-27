@@ -3,7 +3,7 @@
 #
 # The source tree already has `tests/naming_cleanup.rs`; this is the artifact-side
 # twin. It reads the bytes as Latin-1 so ASCII/UTF-8 Rust strings stay visible, and
-# it checks only user-facing phrases, not internal `SE-` container names.
+# it checks the old product stem wherever it appears without the final n.
 
 param(
   [Parameter(Mandatory = $true)][string]$ExePath
@@ -20,8 +20,6 @@ $text = [Text.Encoding]::GetEncoding(28591).GetString(
 )
 $oldStem = 'Simple' + 'Har'
 $checks = @(
-  @{ Name = 'SE is a loopback tool'; Pattern = 'SE is a loopback tool' },
-  @{ Name = 'SE control token'; Pattern = 'SE control token' },
   @{ Name = 'old product stem without the final n'; Pattern = '\b' + $oldStem + '(?!n)' }
 )
 

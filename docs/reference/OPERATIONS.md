@@ -83,8 +83,8 @@ with the new exe and start the harness again. Keep the existing
 `simpleharn.json` and `ModelConf`: the config file beside the exe is
 authoritative, and the catalog carries over unchanged.
 
-From a SimpleHar SE build: rename the config file to `simpleharn.json`
-before the first start, and replace the old `SIMPLEHAR_*` environment names
+From a pre-rename build: rename the config file to `simpleharn.json`
+before the first start, and replace the pre-rename environment names
 with the `SIMPLEHARN_*` names. The harness ignores the old file names and
 the old environment names. It does not migrate them.
 

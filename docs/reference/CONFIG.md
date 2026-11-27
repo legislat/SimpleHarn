@@ -19,13 +19,13 @@ documented defaults; this file is the owner.
 
 The file lives beside the executable. Override the path with the
 `SIMPLEHARN_CONFIG` environment variable. The harness reads only the
-`SIMPLEHARN_*` environment names; the old `SIMPLEHAR_*` spellings are inert.
+`SIMPLEHARN_*` environment names; pre-rename environment names are inert.
 A file named by that variable is an
 instruction, not an absence: boot fails when it does not exist, and
 first-start creation never writes there. Delete the default file to have the
 next boot re-create it at the default path. A file named by `SIMPLEHARN_CONFIG`
 must exist. Auto-discovery finds only `simpleharn.json`. The harness ignores
-the pre-rename `simplehar-se.json` and `simplehar.json` files: it never reads
+pre-rename config files: it never reads
 them, never writes them, and never migrates them. **The config file
 is authoritative.** A `default_model` change made on the page persists back
 to the exact file boot read, through an atomic rewrite. The harness completes
@@ -37,7 +37,7 @@ it never applies silent defaults.
 The harness reads exactly three environment names for configuration:
 `SIMPLEHARN_CONFIG`, `SIMPLEHARN_TOKEN`, and `SIMPLEHARN_LOG`. It also reads
 `PATH`, `HOME`, and `USERPROFILE` for file placement and child environments.
-No other `SIMPLEHARN_*` spelling is read. The old `SIMPLEHAR_*` names are
+No other `SIMPLEHARN_*` spelling is read. Pre-rename environment names are
 inert: they change nothing, warn nothing, and grant nothing.
 
 | Name | Behavior |

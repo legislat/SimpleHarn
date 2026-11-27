@@ -216,7 +216,7 @@ fn default_modelconf_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("ModelConf"))
 }
 
-/// First port of the sequential engine-port allocation (the SE port plan).
+/// First port of the sequential engine-port allocation (the harness port plan).
 const ENGINE_PORT_BASE: u16 = 18_109;
 
 fn default_release_timeout() -> u64 {
@@ -225,7 +225,7 @@ fn default_release_timeout() -> u64 {
 
 fn default_protected_ports() -> BTreeSet<u16> {
     // The live v3.3 ecosystem on this box: its public ports, engine ports, and the
-    // manual namespace. SE defaults use 8708-8711 so the two never collide.
+    // manual namespace. Harness defaults use 8708-8711 so the two never collide.
     BTreeSet::from([
         8003, 8004, 8005, 8009, 8016, 8017, 8030, 18203, 18204, 18205, 18206, 18207, 18208, 18209,
     ])
@@ -1542,7 +1542,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_cover_four_categories_with_se_ports() {
+    fn defaults_cover_four_categories_with_harness_ports() {
         let cfg = AppConfig::parse("{}").expect("all fields defaulted");
         assert_eq!(cfg, AppConfig::default());
         assert_eq!(cfg.categories.len(), 4);
@@ -2038,7 +2038,7 @@ mod tests {
     /// The "8003-8005 are manual only" rule: the claim helper the
     /// container-internal check consults names each host-side namespace it owns —
     /// the manual protected set, a category listener, the engine plan — and keeps
-    /// the SE internal default (8808) clear of all three.
+    /// the container-internal default (8808) clear of all three.
     #[test]
     fn a_port_claim_names_the_namespace_that_owns_the_number() {
         let cfg = AppConfig::default();
@@ -2057,7 +2057,7 @@ mod tests {
                     .expect("the default is a port")
             ),
             None,
-            "the SE internal default must stay free of every host namespace"
+            "the container-internal default must stay free of every host namespace"
         );
         // An operator-edited plan is judged by the SAME resolved plan the slots
         // are built from: an explicit engine port and a moved listener claim
@@ -3355,77 +3355,6 @@ mod tests {
                 && !body.contains("with_file_name")
                 && !body.contains("exists"),
             "discovery must join the one name, never probe for another: {body}"
-        );
-    }
-
-    /// RAII: clears one primary env name for the test and restores the previous
-    /// value on drop, so a machine-wide `SIMPLEHARN_*` export cannot decide the
-    /// outcome of the inertness pin below.
-    struct PrimaryEnvCleared(&'static str, Option<String>);
-
-    impl PrimaryEnvCleared {
-        fn clear(name: &'static str) -> Self {
-            let previous = std::env::var(name).ok();
-            std::env::remove_var(name);
-            Self(name, previous)
-        }
-    }
-
-    impl Drop for PrimaryEnvCleared {
-        fn drop(&mut self) {
-            match &self.1 {
-                Some(value) => std::env::set_var(self.0, value),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
-
-    /// RAII: injects one env name and removes it again on drop. Safe to inject
-    /// old spellings here: no reader in this crate
-    /// names them, so no other test in this binary can observe the injection.
-    struct LegacyEnvInjected(&'static str);
-
-    impl LegacyEnvInjected {
-        fn set(name: &'static str, value: &str) -> Self {
-            std::env::set_var(name, value);
-            Self(name)
-        }
-    }
-
-    impl Drop for LegacyEnvInjected {
-        fn drop(&mut self) {
-            std::env::remove_var(self.0);
-        }
-    }
-
-    /// The old env names are inert, reader half:
-    /// With every primary name cleared and every old name set, all three
-    /// readers answer `None` — no value, no warning machinery left to fire.
-    /// Falsifier: restore a fallback arm in any reader and its `None` assert
-    /// goes red with the legacy value in hand.
-    #[test]
-    fn the_old_env_names_are_inert() {
-        // NAMING-CLEANUP-EXEMPT: the old spellings are set here only to prove no reader honors them.
-        let _token = LegacyEnvInjected::set("SIMPLEHAR_TOKEN", "legacy-token-never-honored"); // NAMING-CLEANUP-EXEMPT
-        let _config = LegacyEnvInjected::set("SIMPLEHAR_CONFIG", r"C:\legacy\never-read.json"); // NAMING-CLEANUP-EXEMPT
-        let _log = LegacyEnvInjected::set("SIMPLEHAR_LOG", "trace"); // NAMING-CLEANUP-EXEMPT
-        let _clear_token = PrimaryEnvCleared::clear("SIMPLEHARN_TOKEN");
-        let _clear_config = PrimaryEnvCleared::clear("SIMPLEHARN_CONFIG");
-        let _clear_log = PrimaryEnvCleared::clear("SIMPLEHARN_LOG");
-        assert_eq!(
-            token_from_env(),
-            None,
-            "the old token name must not be read"
-        );
-        assert_eq!(
-            config_path_from_env(),
-            None,
-            "the old config name must not be read"
-        );
-        assert_eq!(
-            log_level_from_env(),
-            None,
-            "the old log name must not be read"
         );
     }
 

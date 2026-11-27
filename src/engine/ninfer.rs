@@ -13,7 +13,7 @@
 //! the container outlives the short-lived `wsl.exe` client, the spec carries the
 //! container name so the runtime reaps it with `docker rm -f` on release (v3.3
 //! `Proc::Container` parity), and readiness chains `/health` then `/v1/models`
-//! (v3.3 `wait_ready`; SE's `Then` probes both, unlike v3.3's first-step-only
+//! (v3.3 `wait_ready`; the harness's `Then` probes both, unlike v3.3's first-step-only
 //! unwrap).
 //!
 //! Every ninfer model the catalog carries is managed: the operator's 2026-10-26
@@ -176,7 +176,7 @@ fn env_pair_problem(token: &str) -> Option<&'static str> {
 }
 
 /// The port a ninfer container binds when its yaml names no `ninfer_internal_port`:
-/// the SE container-internal number, 8808 — the harness's own 87xx family at a
+/// the container-internal number, 8808 — the harness's own 87xx family at a
 /// +100 offset, owned by nobody else (not the manual 80xx world, not the 87xx
 /// listeners, not the 181xx engine plan; a later hand must keep it clear of all
 /// three, which `AppConfig::port_claim` enforces for declared values). Port
@@ -624,7 +624,7 @@ fn template_params(
         )));
     }
     // Optional since the port separation ("8003-8005 are manual only"):
-    // the container's inside is its own namespace, so the default is the SE
+    // the container's inside is its own namespace, so the default is the container's
     // internal number rather than any borrowed manual one, and
     // `AppConfig::port_claim` refuses manual/harness numbers at the gate. The
     // number comes from `resolve_internal_port`, the same authority the gate
@@ -1546,7 +1546,7 @@ mod tests {
     }
 
     /// Port separation: the container's inside is a third namespace. A
-    /// row without `ninfer_internal_port` renders the SE internal number (8808,
+    /// row without `ninfer_internal_port` renders the container-internal number (8808,
     /// the harness's 87xx family at +100), and the gate's namespace helper
     /// reports exactly the number the template would bind — never inventing one
     /// for a row the adapter will refuse.
@@ -1605,7 +1605,7 @@ mod tests {
             Some(8090),
             "the gate reads the number the render carries"
         );
-        // No key: both sites answer the SE internal default.
+        // No key: both sites answer the container-internal default.
         let mut no_key = template_pairs();
         no_key.retain(|(key, _)| *key != "ninfer_internal_port");
         let script = rendered_port(&no_key);

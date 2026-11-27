@@ -439,8 +439,8 @@ built 2026-11-07, SHA256
 
 - SimpleHarn is the only name (operator instruction 2026-11-05). The harness
   retires the working-name spellings. Config discovery reads only
-  `simpleharn.json` and ignores an old `simplehar-se.json` or
-  `simplehar.json`. The harness reads only `SIMPLEHARN_CONFIG`,
+  `simpleharn.json` and ignores pre-rename config files. The harness reads only
+  `SIMPLEHARN_CONFIG`,
   `SIMPLEHARN_TOKEN` and `SIMPLEHARN_LOG` and treats the old names as
   inert. The wire carries `simpleharn_error` and `owned_by: "simpleharn"`.
   The harness writes custody under `.simpleharn/` and holds
@@ -540,12 +540,12 @@ built 2026-11-04, SHA256
 `CE2CCF1E5721C6006FDB8F8B891ABED1CEC9A532D15DFCC21CEF937F6E4AE1FA`.
 
 - Renamed the project and binary to SimpleHarn; the config file is now
-  simpleharn.json; the SIMPLEHAR_TOKEN/SIMPLEHAR_CONFIG names still work with a
-  deprecation warning. No behavior change.
+  simpleharn.json; SIMPLEHARN_TOKEN and SIMPLEHARN_CONFIG are the only
+  environment names read. No behavior change.
 
 ## v1.1.3 - 2026-11-04
 
-Tag: `v1.1.3`. Commit: `ba7d3aa` (release prep). Artifact: `simplehar-se.exe`,
+Tag: `v1.1.3`. Commit: `ba7d3aa` (release prep). Artifact: `simpleharn.exe`,
 built 2026-11-04, SHA256
 `125603C84D1522C84B20430EE2ECA426D73DDE4246C186DDD5DF683A136FE7F3`.
 
@@ -613,7 +613,7 @@ built 2026-11-04, SHA256
 
 ## v1.1.2 - 2026-11-03
 
-Tag: `v1.1.2`. Commit: `2583faf` (release prep). Artifact: `simplehar-se.exe`,
+Tag: `v1.1.2`. Commit: `2583faf` (release prep). Artifact: `simpleharn.exe`,
 built 2026-11-03, SHA256
 `24F38CAE27E203D4A240F4341E3D0AB41E2D023D3511AE9F3CFF597E9628A425`.
 
@@ -626,7 +626,7 @@ built 2026-11-03, SHA256
 
 ## v1.1.1 - 2026-11-03
 
-Tag: `v1.1.1`. Commit: `405505e` (release prep). Artifact: `simplehar-se.exe`,
+Tag: `v1.1.1`. Commit: `405505e` (release prep). Artifact: `simpleharn.exe`,
 built 2026-11-03, SHA256
 `E0B06DFF692B7AEF4406920DE805607B1BA81343FA0D9E449768FB3A828CB8C2`.
 
@@ -659,13 +659,13 @@ built 2026-11-03, SHA256
 
 ## v1.1.0 - 2026-11-03
 
-Tag: `v1.1.0`. Commit: `f6c6381` (release prep). Artifact: `simplehar-se.exe`,
+Tag: `v1.1.0`. Commit: `f6c6381` (release prep). Artifact: `simpleharn.exe`,
 built 2026-11-03, SHA256
 `031D94D827E407AB5A3B1B5E75B651E3FF108BE804B7C869A665EDD76D45A376`.
 
 ### Added
 
-- `simplehar-se import strata <profile.json> --apply <row.yaml>` merges the
+- `simpleharn import strata <profile.json> --apply <row.yaml>` merges the
   emitted knob block into a live row in one atomic write. It preserves the
   scheduling keys and `strata_python`, deletes `strata_config`, and refuses
   conflicts without a partial write.
@@ -709,7 +709,7 @@ Tag: `v1.0.1`. Commit: `c91e179`. The annotated tag was created and pushed on
 
 ## v1.0.0 - 2026-10-29
 
-Tag: `v1.0.0`. Commit: `11b60a1`. First release of SimpleHar SE.
+Tag: `v1.0.0`. Commit: `11b60a1`. First release of SimpleHarn.
 
 ### Added
 

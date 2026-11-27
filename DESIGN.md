@@ -8,7 +8,7 @@ last_reviewed: 2026-11-06
 review_trigger: release
 ---
 
-# SimpleHar SE - Design Decomposition (rewrite)
+# SimpleHarn - Design Decomposition (rewrite)
 
 > **HISTORICAL DESIGN RECORD.** This file preserves the design decomposition as
 > written and its dated addenda; it is not the spec of record. The current
@@ -65,13 +65,13 @@ were confirmed during the design; they are kept here as the design-time record.
 
 The v3.3 startup path can block the reactor for up to ~40 s in `reap_orphans` before any
 listener binds (`server.rs:116-170`, `main.rs:739`), so "the harness is up" is not observable
-while it is deciding what to kill. SE defines boot as an ordered, instrumented sequence with
+while it is deciding what to kill. The harness defines boot as an ordered, instrumented sequence with
 deadlines, where the control plane is reachable almost immediately and **no engine work
 happens at boot at all** (preload scrapped, operator 2026-10-24):
 
-1. **Config** - load and validate SE's own `simplehar-se.json` (typed, per-field errors reported, never
+1. **Config** - load and validate the harness's own `simpleharn.json` (typed, per-field errors reported, never
    silently defaulted - Appendix A D1) and the engine templates. It lives beside the exe
-   unless `SIMPLEHAR_CONFIG` names another path; the legacy `simplehar.json` is copied
+   unless `SIMPLEHARN_CONFIG` names another path; the pre-rename config file is copied
    once to migrate and never written.
 2. **Namespace check** - harness ports intersect `protected_ports` = empty set, slot port uniqueness, listener
    bind plan built from config (Step 11).
@@ -87,7 +87,7 @@ happens at boot at all** (preload scrapped, operator 2026-10-24):
 7. **(removed - preload scrapped, operator 2026-10-24)** No model is loaded at boot. Slots
    start `Empty`; the first load of anything is an explicit operator/client action (page,
    API, tray) executed as a normal swap job. No `preload:` yaml key, no page checkbox, and
-   no `/har/config` preload flag exist in SE.
+   no `/har/config` preload flag exist in the harness.
 
 **Definition of "ready"**: steps 1-6 complete - config validated, namespaces clean, single
 instance, owned leftovers reclaimed or reported, every configured listener bound, catalog
@@ -109,7 +109,7 @@ process. It does not name a holder PID: nothing in the bind path looks one up.
 
 v3.3 already had the right instinct ("wait for full exit so VRAM is released before next
 spawn", Section 5a) but implements it as `taskkill` plus `thread::sleep` polling loops at fixed
-intervals (`server.rs:64-98`), and F-3/F-7 are what happens when that guess is wrong. SE makes
+intervals (`server.rs:64-98`), and F-3/F-7 are what happens when that guess is wrong. The harness makes
 handoff an explicit confirmation gate with an event, not a sleep:
 
 - **Release evidence required before the next spawn**, per resource kind:
@@ -353,7 +353,7 @@ cannot see a neighbor. The combination, with settle-before-gate, is what removes
 | Option | + | - |
 |---|---|---|
 | A. Hardcoded 3 slots (v3.3) | Matches the current mental model and the yaml `category:` values; page has 3 cards | `enum Category {Work,Rp,Aux}` appears in ~10 places, `idx()` mapping, eviction matrix table, preload order, idle rules - adding a 4th is a code change (violates G9, and G8 in spirit) |
-| B. Declarative slot list in `simplehar.json`: `{id, public_port, default_model, priority, evictable_by, idle_timeout, ports, max_models}` | Slots become data; the eviction matrix is literally the config; per-slot idle policy already exists as special cases and becomes uniform | Migration of existing yamls; UI must render N cards; the eviction rules need a formal statement to stay safe |
+| B. Declarative slot list in `simpleharn.json`: `{id, public_port, default_model, priority, evictable_by, idle_timeout, ports, max_models}` | Slots become data; the eviction matrix is literally the config; per-slot idle policy already exists as special cases and becomes uniform | Migration of existing yamls; UI must render N cards; the eviction rules need a formal statement to stay safe |
 | C. Free-form weighted scheduler (no slots; priority per model) | Maximum flexibility, best big-O packing | "Which model answers on 8009 right now?" stops being obvious, and the singleton-per-slot rule (a genuine invariant) is lost |
 
 **Choice: B - LOCKED (operator, 2026-10-24): four categories, AUX multi-slot.** The default
@@ -470,7 +470,7 @@ decides readiness with `loaded.is_none() || loaded.as_bool().unwrap_or(true)`
 (`engine.rs:208-226`), which means a Strata that answers non-JSON, or answers
 `"loaded": "false"` as a *string*, is declared ready; it also spends two `/health` round-trips
 per poll on Strata and floors any `load_timeout` below 30 s at 30 s with no upper cap
-(`engine.rs:187`). The SE adapter returns `Ready | NotYet {reason} | Failed {reason}` and the
+(`engine.rs:187`). The harness adapter returns `Ready | NotYet {reason} | Failed {reason}` and the
 scheduler decides what a missing field means, per engine, in one place - with the reason string
 surfaced in the job record (G6).
 
@@ -485,7 +485,7 @@ surfaced in the job record (G6).
 | A. `std::process::Command` + `taskkill /T` wrappers (v3.3) | Known to work; tree kill via `/T` | Blocking on the reactor today; a harness crash leaves children; taskkill is a spawned process per kill |
 | B. `tokio::process` + `kill_on_drop` | Async, no reactor blocking, drop-safety | `kill_on_drop` does not cover a hard process abort, and does not kill child *trees* (Strata spawns `strata.exe` + `strata-vision.exe`) |
 | C. B + Win32 **Job Object** per owned engine tree (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) | Kernel guarantees the whole tree dies when the harness handle closes, including after a harness crash; no polling needed for liveness | `unsafe` + Windows-specific (contained in one module with a documented invariant; AGENTS.md permits with justification) |
-| D. For containers: attribute every harness-started container and reap it at startup | Exact attribution, no name guessing; makes F-1's orphan container recoverable | The original label form (`--label simplehar=<instance_id>`) never reached the operator's `autostart.sh`, which takes exactly three positionals - as shipped, D reaps by the claimed name plus a claims ledger |
+| D. For containers: attribute every harness-started container and reap it at startup | Exact attribution, no name guessing; makes F-1's orphan container recoverable | The original label form (`--label simpleharn=<instance_id>`) never reached the operator's `autostart.sh`, which takes exactly three positionals - as shipped, D reaps by the claimed name plus a claims ledger |
 
 **Choice: C + D (LOCKED - Job Objects approved, operator 2026-10-25).** One `process`
 module owns: spawn (hidden, CREATE_NO_WINDOW,
@@ -508,7 +508,7 @@ band-aid on name-based attribution).
 `aux_port+1 ..= aux_port+5` (`server.rs:116-119`) - i.e. the removed v2 resident range - while
 `AppConfig::harness_ports` claims ownership of `harness_ninfer_base .. +5` (18204-18209) and
 18203, which are **never swept** (`appconf.rs:114-119`). So a leaked `strata.exe` or
-harness-started container survives every restart, which is exactly what F-1 left behind. In SE
+harness-started container survives every restart, which is exactly what F-1 left behind. In the harness
 the owned-resource set is derived from one place (the config's slot/engine port plan plus
 the spawn-ticket table and the container-claims ledger), so "what we own" and "what we reap"
 cannot diverge. There is no port scan: the bind attempt is the probe, and its failure
@@ -576,7 +576,7 @@ on failure.
   verdicts, not config state). A byte-identical restore does not clear the amber
   (comparison rides the spawn capture's mtime); eviction and the measured pair are
   unaffected by the marker (it is INFO, not policy).
-- `simplehar-se.json` typed with `#[serde(default)]`; startup validates: `internal_host` is a
+- `simpleharn.json` typed with `#[serde(default)]`; startup validates: `internal_host` is a
   numeric IP, harness ports intersect `protected_ports` = empty set, per-slot port uniqueness, docker port
   conventions.
 - `ModelConf` stays backward compatible with the existing 35 files **except** for the
@@ -595,9 +595,9 @@ rewrites the whole file on every checkbox click, normalizing CRLF->LF (`:56-59`)
 atomic (`fs::write`, `:60`), a `set_key` failure is only `eprintln!`-ed while the handler still
 answers 200 (`main.rs:214-217` vs `:236`), and a key inside a commented block is treated as a
 real key and clobbered (`:36-47`). Separately, `AppConfig::load` discards the *entire*
-`simplehar.json` and runs on built-in defaults when any single field has the wrong shape
+`simpleharn.json` and runs on built-in defaults when any single field has the wrong shape
 (`appconf.rs:155-161`) - a silent downgrade of the whole safety policy (ports, reserve,
-protected lists) from one typo. SE fails fast or reports per-field, never silently defaults.
+protected lists) from one typo. The harness fails fast or reports per-field, never silently defaults.
 
 ---
 
@@ -649,7 +649,7 @@ Each category (WORK / RP / AUX / EMB, Step 5) gets its own public listener whose
 lists exactly that category's models. The v3.3 class-based split (main / embeddings /
 engine, and bonsai before it was scrapped) is **replaced by category filtering** - an
 engine-backed model is served on its category's listener like any other. Default port
-numbers are config (SE runs its own port set, HANDOFF Section 3): one `public_port` plus one
+numbers are config (the harness runs its own port set, HANDOFF Section 3): one `public_port` plus one
 `default_model` per category entry (Step 5), validated so the default names a model in that
 category's catalog - a per-field config error otherwise (Step 9).
 
@@ -721,7 +721,7 @@ never moved (`main.rs:270` vs `swap.rs:403-405`).
 **Adoption is scrapped (operator, 2026-10-24).** v3.3's `Proc::Adopted` - a foreign server
 parked in a harness slot, displayed as an occupant, proxied but never killed - is gone, and
 with it `adopt_externals`, `moved_adopted`, "Load on an external = register if answering",
-and unload-on-external guidance. In SE a slot occupant is always harness-spawned, so
+and unload-on-external guidance. In the harness a slot occupant is always harness-spawned, so
 A3-class "registration silently lost" damage is unrepresentable, and a client reaches a
 manual server **on its own port, never through a harness slot**.
 
@@ -786,7 +786,7 @@ Concrete deltas from v3.3's `index.html`:
   do not break the app - they surface in the tooltip and the status page.
   Precedence: red > yellow > green > gray.
 - **Tooltip (cursor hover):** the loaded models, one line per category, e.g.
-  `SimpleHar - WORK: qwen3 | RP: - | AUX: a, b | EMB: gemma`; on red, the error line
+  `SimpleHarn - WORK: qwen3 | RP: - | AUX: a, b | EMB: gemma`; on red, the error line
   is appended.
 - **Left click:** no action.
 - **Right-click menu:** Open Web UI / Unload All Models / Unload WORK / Unload RP /
@@ -806,10 +806,10 @@ config key (G9), default on. Opening the Web UI uses `CREATE_NO_WINDOW` (defect 
 
 ## 16. Step 16 - Observability
 
-| v3.3 | SE |
+| v3.3 | SimpleHarn |
 |---|---|
-| 29 `println!` / `eprintln!`, 0 `tracing` | `tracing` + `trading-subscriber` with `EnvFilter` (`SIMPLEHAR_LOG`), structured fields (`job_id`, `model`, `slot`, `need_gb`), no `println!` (AGENTS.md) |
-| per-engine log files only | keep `logs/<name>-<epoch>.log` per engine **and** a bounded in-memory ring of recent harness events exposed at `/har/log?limit=`, so a page reload can show why the last load failed without opening files; **plus** `logs/harness-<epoch>.log`, the ring's on-disk twin - one JSON line per event appended unbuffered (so a killed process keeps what it logged), never quieter than `INFO` whatever `SIMPLEHAR_LOG` asks, rolling to a new generation at 8 MiB under its own boot budget. The ring alone could not serve G6 across a process death, and the shipped harness runs hidden, so the console layer reached nothing (operator, 2026-10-29) |
+| 29 `println!` / `eprintln!`, 0 `tracing` | `tracing` + `trading-subscriber` with `EnvFilter` (`SIMPLEHARN_LOG`), structured fields (`job_id`, `model`, `slot`, `need_gb`), no `println!` (AGENTS.md) |
+| per-engine log files only | keep `logs/<name>-<epoch>.log` per engine **and** a bounded in-memory ring of recent harness events exposed at `/har/log?limit=`, so a page reload can show why the last load failed without opening files; **plus** `logs/harness-<epoch>.log`, the ring's on-disk twin - one JSON line per event appended unbuffered (so a killed process keeps what it logged), never quieter than `INFO` whatever `SIMPLEHARN_LOG` asks, rolling to a new generation at 8 MiB under its own boot budget. The ring alone could not serve G6 across a process death, and the shipped harness runs hidden, so the console layer reached nothing (operator, 2026-10-29) |
 | `last_error` single slot | error history (last N) with trace ids, plus current `last_error` for compatibility |
 | no metrics | optional `GET /har/metrics` (Prometheus text) - cheap, and it is the only way to see swap latency in aggregate |
 
@@ -841,7 +841,7 @@ Log hygiene: rotate/cap per file, total `logs/` budget checked by the soak test 
 ```
 src/
   main.rs            tokio runtime, Section 0.2 boot order, listener supervisors, shutdown
-  config/            simplehar-se.json schema, validation, defaults
+  config/            simpleharn.json schema, validation, defaults
   model/             ModelConf schema, typed yaml + raw passthrough, atomic write-back, scan (no watcher)
   catalog.rs         identity and alias resolution (Resolution::Found/None/Ambiguous)
   engine/            trait EngineAdapter + launch spec
@@ -903,7 +903,7 @@ engine-as-template direction, and "start small" (Section 0.4).
 | 5 | NVML native dependency acceptable (Step 4), or keep spawning `nvidia-smi`? | NVML, with `nvidia-smi` fallback if the DLL is missing | **settled 2026-10-25** - approved as recommended |
 | 6 | Win32 Job Objects with a small documented `unsafe` (Step 8)? | yes | **settled 2026-10-25** - approved as recommended |
 | 7 | Keep yaml write-back as the truth for page-edited flags (Step 9), or overlay file? | keep yaml write-back | **CLOSED 2026-10-28** - measured triple (`measured_gb`/`measured_gb_min`/`measured_offload`) persists through `model::writeback` with pins as of `951023f` |
-| 8 | Does SE replace `SimpleHar` when it passes the T1..T14 gate, or run in parallel on a different port set for a soak period? | ~~parallel soak on a second port set~~ - recommendation void, the option is scrapped | **CLOSED - scrapped by operator** (DECISIONS LOCKED: "Scrapped by operator: ... parallel soak"); no second-port-set soak was ever built |
+| 8 | Does the harness replace the v3.3 product when it passes the T1..T14 gate, or run in parallel on a different port set for a soak period? | ~~parallel soak on a second port set~~ - recommendation void, the option is scrapped | **CLOSED - scrapped by operator** (DECISIONS LOCKED: "Scrapped by operator: ... parallel soak"); no second-port-set soak was ever built |
 | 9 | **New:** engine template schema - placeholder set, validation depth, per-model overrides, one file vs a directory (Step 7) | ~~one `engines.toml`~~ - Fork B REJECTED on doctrine | **CLOSED 2026-11-01 - Fork C built** (`a2dff2c`...`c4cab47`): compiled-in `EnginePolicy` table (`src/engine/policy.rs`), one mechanism four instances, cells `forced_fields`/`forbidden_words`/`allow_words`/`extra_words`/`knobs`/`config_knobs`/`path_markers`/`custody_exec_roots`/`custody_data_roots`/`serve_template`/`supports_fit`/`profile_field`; per-engine settings live in the config `engines:` section (strata python/cwd, llama fit keys), per-model yaml keeps only references. Built as the L3 render+scrub contract, the validator the degenerate case (Section 20 item 9 ruling) |
 | 10 | **New:** is the v0 boundary in Section 0.4 right - `llama` + mock engine only, tray and externals deferred? | keep as drafted | **settled 2026-10-25** - Section 0.4 rewritten and locked; page layout clarified: persistent header (slot cards + bars always visible), category tabs below |
 | 11 | **New:** which of vLLM / Basalt / Tabby is the first real second engine after v0 | pick one before the template schema is frozen, so it is designed against a real case | **settled 2026-10-26 (operator, option A)** - **strata first, ninfer second**; vLLM/Basalt/Tabby adapt on actual adoption, not pre-built. Strata chosen because it is the real case the cost classes serve (MoE host-offload = `greedy` + launch floor), reuses the shipped process module end-to-end (Job Objects, kill-tree, logs), and adds no WSL/docker/label-reap subsystem risk; the ninfer container bundle (Step 8-D as shipped - the claimed-name + `ninfer-claims.json` ledger reap, WSL docker control; the `protected_containers` part of it is scrapped, DECISIONS LOCKED) arrived as its own deliberate milestone afterwards. Template schema (item 9) is to be designed against strata |
@@ -937,14 +937,14 @@ that removes it; "test" = the case in Section 19 that must pin it. Findings F-1.
 |---|---|---|---|
 | A1 | `load_lock` (`tokio::Mutex<()>`) held across the entire `ensure()` body, including `spawn_blocking(...).await` and `wait_ready` up to `load_timeout` (yaml allows 1200 s) -> unrelated-slot unload, register/unregister, config reload and shutdown all queue behind it | `swap.rs:419,464,511,608,700-710,740,991,1045`; `main.rs:845` | 2 / T9 |
 | A2 | Unload only escapes the lock when the requested **name/category equals the loading one**; unloading any other slot waits for the whole load | `swap.rs:1054-1063,959-971` | 2 / T12 |
-| ~~A3~~ | **Obsolete - adoption is scrapped in SE** (operator, 2026-10-24); no external can occupy a slot, so no registration can be dropped. v3.3: `ensure` could return `Ok(())` while a deferred `moved_adopted` external was dropped on the floor | `swap.rs:439,457,480-481` | 13 / - |
+| ~~A3~~ | **Obsolete - adoption is scrapped in the harness** (operator, 2026-10-24); no external can occupy a slot, so no registration can be dropped. v3.3: `ensure` could return `Ok(())` while a deferred `moved_adopted` external was dropped on the floor | `swap.rs:439,457,480-481` | 13 / - |
 | A4 | Same-slot singleton check in `/har/load` matches name only, ignoring category -> "already_loaded" while the model sits in the wrong slot | `main.rs:270`; `swap.rs:403-405` | 3 / T3 |
 | A5 | Cancellation flag checked only between readiness attempts (up to 5 s lag) and never during the NInfer `wsl` launch, which blocks in `.status()` with no timeout/cancel | `engine.rs:190`; `swap.rs:676`; `server.rs:174-190` | 3 / T8 |
 | A6 | Cancel path returns `Err` without `fail()`, leaving `last_error` cleared after a cancelled load | `swap.rs:745-747` | 3, 16 / T8 |
 | A7 | `slot_infos()` is a read that probes and **reaps** (writes `None`) as a side effect; called from every proxied request, status, default-slot, reaper, tray | `swap.rs:222-254`; `main.rs:66,369,453,462,465,623`; `tray.rs:40,50` | 2 / T9.4, T10 |
 | A8 | Five memory atomics updated and read with `Ordering::Relaxed` as a group, so `/har/status.mem` can mix values from two samples | `swap.rs:296-303,327-331,348-350` | 4 / unit |
 | A9 | Retry-once-on-crash triggers on **any** 502, including one the upstream genuinely returned, and can never fire for a mid-stream death | `main.rs:461-471`; `proxy.rs:78-80` | 11 / T10 |
-| A10 | No singleton-instance guard (the test run recorded a second `simplehar` PID of unknown origin) | `main.rs` startup | 8 / new |
+| A10 | No singleton-instance guard (the test run recorded a second `simpleharn` PID of unknown origin) | `main.rs` startup | 8 / new |
 
 ### A.2 Blocking work on the reactor (targets Step 2, 4, 8)
 
@@ -963,7 +963,7 @@ that removes it; "test" = the case in Section 19 that must pin it. Findings F-1.
 | C1 | Reaper domain != owned domain: sweeps 18009-18011 + 18012-18016 (v2 leftovers) but never 18203 / 18204-18209, so a harness-leaked `strata.exe` or container survives restart | `server.rs:116-119`; `appconf.rs:114-119` |
 | C2 | Port->PID attribution by substring: `line.contains(":<port> ")` on `netstat` text, PID = last whitespace token, image name from `tasklist` CSV found by `line.contains(pid)` (matches the PID appearing in a *different* column) | `server.rs:136-149,100-113` |
 | C3 | Kill is `taskkill /T [/F]` spawned per kill, with no kernel-level guarantee if the harness itself dies | `server.rs:64-84,152-156` |
-| ~~C4~~ | **Obsolete - adoption is scrapped in SE** (operator, 2026-10-24); the `Proc::Adopted` kind does not exist, so the "unkillable by type, not by convention" rule (Step 1) covers externals directly. v3.3: `Proc::Adopted` kill was a no-op by convention at each call site | `swap.rs:33-50` |
+| ~~C4~~ | **Obsolete - adoption is scrapped in the harness** (operator, 2026-10-24); the `Proc::Adopted` kind does not exist, so the "unkillable by type, not by convention" rule (Step 1) covers externals directly. v3.3: `Proc::Adopted` kill was a no-op by convention at each call site | `swap.rs:33-50` |
 | C5 | `public_host` is never validated; bind does `format!("{host}:{port}").parse().expect(...)` - a bad host panics at startup | `main.rs:788-790,820-822` |
 | C6 | Four `unsafe` blocks (Win32 message pump, `GlobalMemoryStatusEx`) live in feature/`cfg` code with no documented invariants | `tray.rs:126-137`; `server.rs:236-247` |
 
@@ -977,7 +977,7 @@ that removes it; "test" = the case in Section 19 that must pin it. Findings F-1.
 | D4 | Write-back is non-atomic, normalizes CRLF->LF, collapses/duplicates-match by first-line-wins, can clobber a key inside a commented block, and its failure is only `eprintln!`-ed while the handler returns 200 | `yamlcfg.rs:34-60`; `main.rs:216` |
 | D5 | `cpu_offload: true` silently drops the yaml `ngl`; unknown yaml keys are silently ignored by `build_args`; `extra_args` is split on whitespace so a quoted path with a space cannot be expressed | `yamlcfg.rs:78-119` |
 | D6 | Response header copy silently drops any header that fails `HeaderName::from_bytes` - an upstream can lose a header with no trace | `proxy.rs:81-90` |
-| ~~D7~~ | **Obsolete - the bonsai class is scrapped in SE** (operator, 2026-10-24); there is no classification heuristic left to get wrong. v3.3: `is_bonsai` fell back to a substring scan over name/container/serve_model/model, flip-flopping a live label | `registry.rs` (`is_bonsai`, `kind_of`); FIX LOG |
+| ~~D7~~ | **Obsolete - the bonsai class is scrapped in the harness** (operator, 2026-10-24); there is no classification heuristic left to get wrong. v3.3: `is_bonsai` fell back to a substring scan over name/container/serve_model/model, flip-flopping a live label | `registry.rs` (`is_bonsai`, `kind_of`); FIX LOG |
 | D8 | `serve_model` is trusted from yaml and never verified against the engine until a client 404s (F-4) | `swap.rs:427-431,817-821` |
 
 ### A.5 Control plane and UI (targets Step 12, 14, 15)
@@ -1015,7 +1015,7 @@ to `llama.cpp\start.ps1:45-63`: `model->-m` (missing => refuse to launch),
 `jinja->--jinja` when truthy, `extra_args` split on whitespace. Empty values are skipped by
 `push` (`:69-75`), which also means `ngl: 0`-style falsy-but-valid values survive and
 `context: ""` silently vanishes.
-SE's deliberate deviations from that order (`ff235e6`, FINDINGS-09 [1]/[2]): the
+The harness's deliberate deviations from that order (`ff235e6`, FINDINGS-09 [1]/[2]): the
 forced `--host`/`--port` (and the `cpu_offload` `-ngl 0`) are emitted at the *tail*,
 after `extra_args`, and an `extra_args` word naming a harness-owned flag or its
 alias (`-h`, `-p`, `--n-gpu-layers`) is refused with `EngineError::Rejected`.
@@ -1031,13 +1031,13 @@ from the script the operator maintains.
 
 - **2026-10-27 (operator): external engines are used with reference ONLY to configuration
   under the harness's own control.** A spawned child's entire config set - strata profile
-  JSON, ninfer autostart inputs, engine environment - must live under SE ownership
+  JSON, ninfer autostart inputs, engine environment - must live under harness ownership
   (harness-dir layout, `ModelConf/`-style: scan, validate, write-back, `source_path`
   discipline). Policy fields (`host`, `port`, auth key): **decided** - locked operator
 decision 2026-10-27, "external engines obey only harness-owned configuration"; enforcement
 BUILT 2026-11-01 (`26e858a` - strata profile policy-field refusal at scan+spawn). Capability fields (weights, quant,
 context, cache) remain
-engine-schema data that SE preserves but does not interpret. **[SUPERSEDED
+engine-schema data that the harness preserves but does not interpret. **[SUPERSEDED
 2026-11-02 by operator ruling 19: strata template mode plus the import bridge
 replace the copy-in migration below - see `docs/architecture/DECISIONS.md` rows 19/19c.]**
 Consequences: strata
@@ -1048,16 +1048,16 @@ Consequences: strata
   chunk-10 strata finding (`host: 0.0.0.0` no-key profiles obeyed blind) is closed by this
   doctrine, not by a point patch, once that chunk-10 enforcement lands; queue-5 engine-template schema decides per-engine depth;
   Section 3 rules still protect live-serving profiles until the operator switches serve; engine
-  children also stop inheriting harness env (queue 1a-new) as part of "config set = what SE
+  children also stop inheriting harness env (queue 1a-new) as part of "config set = what the harness
    declares". Supersedes the A(opaque)/B(copy-in)/C(field-split) brainstorm: C's policy split
    is adopted inside B's custody model.
 - **2026-11-02 (operator ruling 19, rows 19/19b/19c/19d): SUPERSEDED - the strata
   copy-in migration above is retired.** Strata **template mode** ships: the row yaml
   owns the profile fields and the harness renders its own content-addressed profile
-  JSON under `.simplehar/strata-profiles` at every load (bind forced to
+  JSON under `.simpleharn/strata-profiles` at every load (bind forced to
   `--host 127.0.0.1`, port the harness-assigned `--port`, rendered profile carries no
   `host`/`port`/`key`); a row still declaring `strata_config` is refused at scan with
-  the migration sentence, and `simplehar-se import strata <profile.json>` (emits the
+  the migration sentence, and `simpleharn import strata <profile.json>` (emits the
   yaml block, never applies it) replaces the held copy-in slice. See
   `docs/architecture/DECISIONS.md` rows 19 and 19c. The 2026-10-27 copy-in/strata-cells text
   above stands as history only.

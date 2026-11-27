@@ -986,7 +986,7 @@ async fn a_total_diff_fold_displays_but_never_books_until_the_report_lands() {
 
 /// Fake engine metrics JSON on an ephemeral port, served at the path the
 /// sampler's path map reads (`/metrics`; the 2026-11-04 capture proved
-/// the status routes carry no footprint). The SE fake-server rule, same
+/// the status routes carry no footprint). The harness fake-server rule, same
 /// posture as `serve_health` in `engine/mod.rs`.
 async fn serve_status_json(body: &'static str) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

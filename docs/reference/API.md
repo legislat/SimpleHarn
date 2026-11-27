@@ -220,7 +220,7 @@ invariant refusal is different: the actor stays up, the refused command answers
 Every error carries both a flat `{code, message}` and the OpenAI-style
 `{error:{message,type,code}}` envelope, with the same values in both. The
 `type` value is the wire identifier `simpleharn_error`. It follows the product
-name. The harness never sends the pre-rename `simplehar_error` value; there is
+name. The harness never sends a pre-rename error value; there is
 no backward compatibility for it. The
 `code` is one of: `not_found` (404), `bad_request` (400), `unauthorized`
 (401, control token), `forbidden` (403, cross-site `Origin` on a POST),

@@ -61,7 +61,8 @@ deleted from its home.
 - **Config file is king** (read *and* write-back target `AppConfig.source_path`).
   Discovery reads only `simpleharn.json`; only `SIMPLEHARN_CONFIG`,
   `SIMPLEHARN_TOKEN`, `SIMPLEHARN_LOG` are read, and `SIMPLEHARN_TOKEN` beats the
-  file. No other config name, no migration (2026-11-05: SimpleHar name retired).
+  file. No other config name, no migration (2026-11-05: the older product
+  name was retired).
   Optional `control_token`. Tray red = listener down, not per-job errors.
 - **Guard order**: structural refusals (Host, cross-site `Origin` -> **403**,
   content-type -> 415) precede the token (401). Unauthenticated only `/`,
@@ -242,7 +243,7 @@ references still resolve. Every entry carries one status prefix:
   SUPERSEDED 2026-11-15 in behavior by the Accepted adapter-completeness rows: the
   shipped `extra_args` is an open, policy-filtered passthrough with a reviewed
   harness-owned word record (`LLAMA_FORBIDDEN_EXTRA_WORDS`).
-- **Implemented** 15[4]/15[8]: tooltip error-first under truncation; `SIMPLEHAR_LOG`
+- **Implemented** 15[4]/15[8]: tooltip error-first under truncation; `SIMPLEHARN_LOG`
   strict + reported fallback; shipped in the R2 batch | 2026-10-28 | `7e99679`
 - **Implemented** 13[10] typed errors: 8 thiserror variants, String-site 1:1, Display
   byte-identical (review-verified against raw HEAD), api classes 400/409-naming-file/
@@ -367,9 +368,9 @@ references still resolve. Every entry carries one status prefix:
   `strata_config` SUPERSEDED at once.** (a) L3 render: the row yaml owns the fields
   (`strata_exe`, cwd, gguf paths, quant/kv/context/spec knobs, vision block,
   `gpus_asked`); the harness renders the full profile JSON at load and launches ONLY
-  its own copy. (b) Rendered-profile root `.simplehar/strata-profiles` beside the
+  its own copy. (b) Rendered-profile root `.simpleharn/strata-profiles` beside the
   custody sidecar (content-addressed `<model>-<hash>.json`, keep-N prune, atomic
-  write); spawn rewrites `--config` to exactly that path. (c) `simplehar-se import
+  write); spawn rewrites `--config` to exactly that path. (c) `simpleharn import
   strata <profile.json>` (read profile -> emit yaml, delete nothing) replaces the
   held §20-9 copy-in slice; operator adopts live profiles afterwards. Bind is forced
   `--host 127.0.0.1`; port is harness `--port`; rendered profile carries NO
@@ -386,7 +387,7 @@ references still resolve. Every entry carries one status prefix:
   nvfp4 row's alternate venv must be copied at adoption). No unmapped keys survive in
   the three live profiles | 2026-11-02
 - **Implemented** **Row 19c - the import bridge, the ruling `src/import.rs` cites**:
-  `simplehar-se import strata <profile.json>` is the ONE sanctioned reader of a manual
+  `simpleharn import strata <profile.json>` is the ONE sanctioned reader of a manual
   profile and the only door off external mode. It EMITS, never applies: prints the
   knob block - scheduling keys and `strata_python:` named as row-side merges, every
   uncarried key reported, harness-forced fields reported as dropped - and touches
@@ -408,7 +409,7 @@ references still resolve. Every entry carries one status prefix:
   `basalt_cwd`, NOT the source-tree launcher; adapter supplies `--engine-bin`,
   `--alias`, `--gpu 0`, `--parallel`; row forces `--host 127.0.0.1` and slot
   `--port`. (b) Row-19 render shape: `{"server": ...}` profile (`alias`, `.basalt`
-  path, `parallel` only); stage content-addressed under `.simplehar/basalt-profiles`;
+  path, `parallel` only); stage content-addressed under `.simpleharn/basalt-profiles`;
   spawn rewrites `--config` to exactly the staged file, so the child can never point
   at another profile. (c) Cost: declared `vram_gb` with `cost: fixed`; NO Fit
   (engine reports no projection; Python child `per_process` is never "the model";
@@ -441,8 +442,8 @@ references still resolve. Every entry carries one status prefix:
   once: ledger term `free_at_admit + (released_cost - holder_released_cost)`, observed
   keeps full release cost. The inflated-skip test is renamed and re-pinned at 55 < 56
   | 2026-11-03 | `TASK-DEBT-LEFTOVERS`
-- **Implemented** RULED (R2-14-04/REV6-02): the legacy `simplehar.json` read-only
-  rule scopes to auto-discovery and migration only. An explicit `SIMPLEHAR_CONFIG`
+- **Implemented** RULED (R2-14-04/REV6-02): the legacy config-name read-only
+  rule scopes to auto-discovery and migration only. An explicit `SIMPLEHARN_CONFIG`
   path is an operator instruction and the write-back target even with the legacy name
   (config file is king). Boot honors it and warns once: every write-back rewrites the
   v3.3 file, and v3.3 reads `protected_ports` and may exit on its port-namespace
@@ -469,7 +470,7 @@ references still resolve. Every entry carries one status prefix:
   blocking feature, narrow `tokio` features, dedupe `base64`/`syn` where a compatible
   upgrade exists. No new dependency; report any duplicate that cannot be removed
   without an upgrade | 2026-11-03 | `TASK-N7-DEPS`
-- **Implemented** RULED (import): GO for `simplehar-se import strata --apply
+- **Implemented** RULED (import): GO for `simpleharn import strata --apply
   <row.yaml>`: merge the emitted block into the live row, keep scheduling keys and
   `strata_python`, refuse on conflict, delete `strata_config` | 2026-11-03 |
   `TASK-IMPORT-APPLY`
@@ -527,17 +528,19 @@ references still resolve. Every entry carries one status prefix:
   first FINDING-emitting test | 2026-11-04 | `e5b4a0f..`
 - **Superseded** Project renamed to SimpleHarn (2026-11-05; repo renamed 2026-11-04):
   product, binary, crate = `simpleharn`; primary config `simpleharn.json`;
-  `simplehar-se.json` and `simplehar.json` read in place (write-back on the loaded
-  file); `SIMPLEHARN_*` wins with `SIMPLEHAR_*` honored as deprecated fallbacks.
-  Legacy-stable on purpose: wire `simplehar_error`, `owned_by: "simplehar"`,
-  single-instance mutex, `.simplehar/` custody. Release `v1.2.0` = `8fcaa82`.
+  The two pre-rename config files were read in place (write-back on the loaded
+  file); `SIMPLEHARN_*` wins; the pre-rename environment names were honored as
+  deprecated fallbacks.
+  Legacy-stable on purpose: the pre-rename wire string, `owned_by: "simpleharn"`,
+  single-instance mutex, `.simpleharn/` custody. Release `v1.2.0` = `8fcaa82`.
   SUPERSEDED 2026-11-05 by the entry below | 2026-11-05 | `01f135d..`
-- **Implemented** **No SimpleHar compatibility; the name retires fully** (operator
+- **Implemented** **No pre-rename compatibility; the name retires fully** (operator
   instruction 2026-11-05, TASK-NAMING-CLEANUP; supersedes "legacy-stable on purpose"
-  above): the clash with the SimpleHAR HAR-file viewer retires every legacy spelling.
-  Config discovery reads only `simpleharn.json`; an old `simplehar-se.json` or
-  `simplehar.json` is ignored. Only `SIMPLEHARN_CONFIG`, `SIMPLEHARN_TOKEN`,
-  `SIMPLEHARN_LOG` are read; `SIMPLEHAR_*` is inert. Wire values are `simpleharn_error` and
+  above): the clash with a third-party HAR-file viewer retires every legacy spelling.
+  Config discovery reads only `simpleharn.json`; an old pre-rename config file
+  is ignored. Only `SIMPLEHARN_CONFIG`, `SIMPLEHARN_TOKEN`,
+  `SIMPLEHARN_LOG` are read; the pre-rename environment names are inert. Wire values
+  are `simpleharn_error` and
   `owned_by: "simpleharn"`; mutex `SimpleHarn-SingleInstance`; roots `.simpleharn/`.
   No fallback read, no migration | 2026-11-05 | `01f135d..`
 - **Accepted** CPU-llama eviction rules: RAM is its own resource ladder - a CPU-only

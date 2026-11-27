@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Test port, outside every SE plan and protected range. Each test in
+/// Test port, outside every harness plan and protected range. Each test in
 /// this binary takes its own offset: `#[tokio::test]` runs them concurrently, so two
 /// children may never be given one port. `18_195` stays reserved for the lib binary's
 /// own engine-child test.
@@ -29,7 +29,7 @@ const CAPTURE_PREFIX: &str = "process-runtime-logcapture";
 
 /// The line only the child itself can put in its log file: the content a capture
 /// assertion must demand. `log_message` stays a `pass`, so nothing else is printed.
-const LOG_MARKER: &str = "SE-CHILD-OUTPUT-MARKER";
+const LOG_MARKER: &str = "HARNESS-CHILD-OUTPUT-MARKER";
 
 const PY_SERVER: &str = r#"
 import http.server, sys

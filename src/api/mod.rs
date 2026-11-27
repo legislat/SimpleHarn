@@ -357,7 +357,7 @@ pub(crate) fn readiness_timeout_answer(reason: &str) -> Option<String> {
     Some(format!("readiness deadline {figure} exceeded; {outcome}"))
 }
 
-/// The single JSON error body (A2): SE-native flat `code`/`message` plus the
+/// The single JSON error body (A2): harness-native flat `code`/`message` plus the
 /// OpenAI-compatible `error` envelope with the same values.
 ///
 /// The two harness-failure classes carry OS-level failure text — absolute paths

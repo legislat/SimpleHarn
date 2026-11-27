@@ -335,7 +335,7 @@ fn rescan_entry(path: &std::path::Path, name: &str) -> ModelEntry {
 }
 
 /// Scripted witness for the sampler pins: one canned sample answers every
-/// `sample()`. No engine, no driver — the SE fake-everything rule.
+/// `sample()`. No engine, no driver — the harness fake-everything rule.
 struct ScriptedWitness(crate::budget::MemorySample);
 
 #[async_trait::async_trait]

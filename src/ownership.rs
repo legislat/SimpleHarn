@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn boot_reap_reclaims_only_a_claimed_ninfer_container() {
         assert_eq!(
-            boot_reap_decision(NINFER_ENGINE, "SE-nin-bonsai", true),
+            boot_reap_decision(NINFER_ENGINE, "harn-nin-bonsai", true),
             ReapDecision::Reap,
             "all three gates hold: the harness started this container and never released it"
         );
@@ -324,7 +324,7 @@ mod tests {
         // in some yaml must NEVER be destroyed. Absence of a claim is absence of
         // permission.
         assert_eq!(
-            boot_reap_decision(NINFER_ENGINE, "SE-nin-bonsai", false),
+            boot_reap_decision(NINFER_ENGINE, "harn-nin-bonsai", false),
             ReapDecision::Skip {
                 reason: SKIP_UNCLAIMED
             }
@@ -337,7 +337,7 @@ mod tests {
         // (README:105), never a reap order.
         for engine in ["llama", "strata", "mock", "Ninfer", ""] {
             assert_eq!(
-                boot_reap_decision(engine, "SE-nin-bonsai", true),
+                boot_reap_decision(engine, "harn-nin-bonsai", true),
                 ReapDecision::Skip {
                     reason: SKIP_NOT_NINFER
                 },
@@ -389,7 +389,7 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
-        for name in ["c", "abc", "1234abc-dead", "SE-nin-bonsai", "ninfer-0"] {
+        for name in ["c", "abc", "1234abc-dead", "harn-nin-bonsai", "ninfer-0"] {
             assert!(valid_container_name(name), "`{name}` is a plain name");
         }
     }
