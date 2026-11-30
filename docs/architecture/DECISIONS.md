@@ -802,3 +802,16 @@ references still resolve. Every entry carries one status prefix:
   in-flight debit rule, and ledger-only mode stay unchanged." Edge-case table
   and analysis in the private layer (record booking-credit-02-residual) |
   2026-11-26 | operator go on the 2026-11-26 elaboration
+- **Accepted** NInfer capacity-dialect probe (operator go 2026-11-30): "the
+  harness resolves a ninfer image's capacity dialect by probing the image's
+  own serve `--help` at the load boundary, caches the verdict by image ID,
+  re-inspects the ID on every load, and re-probes only when the ID or the
+  serve command changes; it renders `--context-capacity` from the required
+  row key `ninfer_context_capacity` for a new image, keeps `--kv-capacity`
+  byte-identical for the legacy fork, accepts `auto` only when spelled and
+  never books it as the profile `kv`, refuses an image that names neither
+  capacity flag by naming the image, never probes at boot, and never falls
+  back to a guessed dialect when the probe fails." Detail in
+  `docs/reference/MODELS.md` "Capacity-dialect probe"; origin in the
+  2026-11-30 engine-update sweep report | 2026-11-30 | operator rulings in
+  the task session that opened the change

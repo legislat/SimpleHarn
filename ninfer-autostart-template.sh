@@ -2,7 +2,7 @@
 # simpleharn canonical ninfer autostart - rendered by the harness from its embedded
 # template; staged content-addressed and launched INSTEAD of any operator script.
 # Do not edit the staged copy: it is rewritten from the model yaml before every load.
-# Profile {{PROFILE}} ({{PROFILE_SOURCE}}): ctx={{MAX_CTX}} kv={{KV_CAP}} conc={{CONC}} kv_dtype={{KV_DTYPE}}
+# Profile {{PROFILE}} ({{PROFILE_SOURCE}}): ctx={{MAX_CTX}} {{CAP_NOTE}} conc={{CONC}} kv_dtype={{KV_DTYPE}}
 set -euo pipefail
 # WSL sets HOME; a harness running inside the distro starts from the scrubbed
 # engine env, so resolve the account's home instead of aborting under `set -u`.
@@ -54,10 +54,10 @@ docker run -d --name "$NAME" \
   --host 0.0.0.0 \
   --port "$PORT" \
   --max-context "{{MAX_CTX}}" \
-  --kv-capacity "{{KV_CAP}}" \
+  {{CAPACITY_ARGS}} \
   --max-concurrency "{{CONC}}" \
   --kv-dtype "{{KV_DTYPE}}" \
   ${API_KEY_ARGS[@]+"${API_KEY_ARGS[@]}"} \
   {{MODEL_ID_ARG}}${SERVE_ARGS[@]+"${SERVE_ARGS[@]}"}
 
-echo "autostart: '$NAME' profile '{{PROFILE}}' (ctx={{MAX_CTX}} kv={{KV_CAP}} conc={{CONC}} kvdtype={{KV_DTYPE}} key=$([[ "$WITH_KEY" == key ]] && echo on || echo off)) on port $PUBLISH->$PORT"
+echo "autostart: '$NAME' profile '{{PROFILE}}' (ctx={{MAX_CTX}} {{CAP_NOTE}} conc={{CONC}} kvdtype={{KV_DTYPE}} key=$([[ "$WITH_KEY" == key ]] && echo on || echo off)) on port $PUBLISH->$PORT"

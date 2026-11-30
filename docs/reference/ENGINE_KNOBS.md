@@ -52,12 +52,12 @@ the checked-in manifest the gate reads.
 
 | Key/flag | Support | Row key or forced reason |
 |---|---|---|
-| `autostart template`, `container`, `profile`, `image`, `model_name`, `artifact`, `internal_port`, `model_roots`, `gpu_device`, `model_id`, `key`, `key_file`, `serve_cmd` | typed | `ninfer_*:` row keys |
+| `autostart template`, `container`, `profile`, `context_capacity`, `image`, `model_name`, `artifact`, `internal_port`, `model_roots`, `gpu_device`, `model_id`, `key`, `key_file`, `serve_cmd` | typed | `ninfer_*:` row keys |
 | `serve args` | passthrough | `ninfer_serve_args:` (reviewed denylist) |
 | `env` | passthrough | `ninfer_env:` (multi-pair, `NINFER_*`) |
 | `host`, `port`, `api-key`, `uds`, `ssl-*` | forced | Bind, key, socket, and TLS are harness-owned |
 | `data-dir`, `data-dir-permissions`, `log-level`, `log-dir` | forced | Container lifecycle and log discipline are the canonical script's |
-| `model`, `model-id`, `max-context`, `kv-capacity`, `max-concurrency`, `kv-dtype` | forced | Weights and booked capacity are harness-owned |
+| `model`, `model-id`, `max-context`, `kv-capacity`, `context-capacity`, `max-concurrency`, `kv-dtype` | forced | Weights and booked capacity are harness-owned (`context-capacity` renders from the probed new dialect, `kv-capacity` from the legacy fork) |
 
 ## strata
 

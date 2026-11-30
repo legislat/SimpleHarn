@@ -141,7 +141,8 @@ fn the_golden_yaml_covers_every_consumed_key_and_scans_unknown_key_free() {
              xolotl_profile_extra: {\"conversation_cache\":true}\n\
              ninfer_autostart: /opt/a.sh\n\
              ninfer_container: golden-box\n\
-             ninfer_profile: b\n\
+              ninfer_profile: b\n\
+              ninfer_context_capacity: 512MiB\n\
              ninfer_key: true\n\
              ninfer_image: ninfer:local\n\
              ninfer_model_name: Golden-Artifact-Dir\n\

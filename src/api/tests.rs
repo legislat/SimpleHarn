@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use tower::ServiceExt;
 
 mod cost_payload;
+mod dialect_probe;
 mod engine_death;
 mod errors;
 mod guard;

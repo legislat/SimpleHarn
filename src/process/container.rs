@@ -7,11 +7,12 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::engine::wsl_prefix;
 use crate::ownership::{boot_reap_decision, ContainerClaims, ReapDecision};
 
-use super::control::{run_control_command, ControlOutcome};
+use super::control::{run_control_command, run_control_command_timeout, ControlOutcome};
 
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
@@ -495,5 +496,107 @@ pub(super) async fn container_logs(distro: &str, user: &str, name: &str) -> Opti
             tracing::warn!(container = name, "docker logs timed out");
             None
         }
+    }
+}
+
+/// The deadline the capacity-dialect probe commands get: the load boundary
+/// may wait for the image's own word, but a wedged docker call must never
+/// park a load — 20 s, with the same hidden / kill-on-drop / scrubbed-env
+/// posture every control command carries.
+const DIALECT_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `wsl.exe … docker image inspect --format {{.Id}} <image>`: the image's
+/// content ID, the key the ninfer capacity-dialect cache stores its verdict
+/// under (a rebuilt tag moves the ID, which is what re-triggers a probe).
+/// Every failure answers a named `Err` — a probe that cannot identify its
+/// image refuses, it never falls back to a guessed dialect.
+pub(crate) async fn docker_image_id(
+    distro: &str,
+    user: &str,
+    image: &str,
+) -> Result<String, String> {
+    let mut argv = wsl_prefix(distro, user);
+    argv.extend([
+        "docker".to_string(),
+        "image".to_string(),
+        "inspect".to_string(),
+        "--format".to_string(),
+        "{{.Id}}".to_string(),
+        image.to_string(),
+    ]);
+    let (program, args) = argv
+        .split_first()
+        .unwrap_or_else(|| unreachable!("invariant: wsl_prefix is never empty"));
+    match run_control_command_timeout(program, args, DIALECT_PROBE_TIMEOUT).await {
+        ControlOutcome::Ran(output) if output.status.success() => {
+            let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if id.is_empty() {
+                return Err(format!(
+                    "docker image inspect for `{image}` answered with an empty image id"
+                ));
+            }
+            Ok(id)
+        }
+        ControlOutcome::Ran(output) => Err(format!(
+            "docker cannot inspect image `{image}`: {}",
+            excerpt(&output.stderr)
+        )),
+        ControlOutcome::Failed(error) => Err(format!(
+            "docker image inspect for `{image}` cannot run: {error}"
+        )),
+        ControlOutcome::TimedOut => Err(format!("docker image inspect for `{image}` timed out")),
+    }
+}
+
+/// `wsl.exe … docker run --rm <image> <serve_cmd> --help`: the serve command's
+/// own CLI text, the capability word the ninfer dialect probe reads. No GPU,
+/// no port, no volume, no name — `--help` lands before the serve loop can
+/// touch the card, and `--rm` leaves nothing behind. stdout and stderr join
+/// (the parser writes help to stdout, a docker-side failure to stderr): the
+/// probe asks only whether the text names a capacity flag, so a non-zero run
+/// whose text still names a flag is the image speaking and stays `Ok`; a
+/// non-zero run with no capability word is a named `Err`.
+pub(crate) async fn docker_serve_help(
+    distro: &str,
+    user: &str,
+    image: &str,
+    serve_cmd: &str,
+) -> Result<String, String> {
+    let mut argv = wsl_prefix(distro, user);
+    argv.extend([
+        "docker".to_string(),
+        "run".to_string(),
+        "--rm".to_string(),
+        image.to_string(),
+        serve_cmd.to_string(),
+        "--help".to_string(),
+    ]);
+    let (program, args) = argv
+        .split_first()
+        .unwrap_or_else(|| unreachable!("invariant: wsl_prefix is never empty"));
+    match run_control_command_timeout(program, args, DIALECT_PROBE_TIMEOUT).await {
+        ControlOutcome::Ran(output) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if !text.is_empty() && !stderr.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&stderr);
+            let names_capacity = text.contains(crate::engine::ninfer::CAPACITY_FLAG_NEW)
+                || text.contains(crate::engine::ninfer::CAPACITY_FLAG_LEGACY);
+            if output.status.success() || names_capacity {
+                return Ok(text);
+            }
+            Err(format!(
+                "`{serve_cmd} --help` failed for image `{image}`: {}",
+                excerpt(text.as_bytes())
+            ))
+        }
+        ControlOutcome::Failed(error) => Err(format!(
+            "docker run --rm `{image}` `{serve_cmd}` --help cannot run: {error}"
+        )),
+        ControlOutcome::TimedOut => Err(format!(
+            "docker run --rm `{image}` `{serve_cmd}` --help timed out"
+        )),
     }
 }

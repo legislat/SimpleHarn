@@ -37,6 +37,7 @@ mod win32;
 
 pub use crate::platform::SingleInstanceGuard;
 pub use container::ContainerCandidate;
+pub(crate) use container::{docker_image_id, docker_serve_help};
 pub use logs::{harness_logs_dir, prune_harness_log_files};
 pub use staging::script_content_hash;
 

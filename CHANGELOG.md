@@ -17,6 +17,31 @@ three-part (see `docs/process/GIT_WORKFLOW.md`).
 
 Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 
+## v1.5.3 - unreleased
+
+### Added
+
+- The typed ninfer row key `ninfer_context_capacity` carries the context
+  pool for engine images that replaced `--kv-capacity` with
+  `--context-capacity` (master commit `22c225b0`). A row needs a byte size
+  (`512MiB`, `1.5G`, or a bare byte count) or the word `auto`. The launch
+  stamp folds the declared capacity into the profile identity, so an edit
+  still voids a stored engine figure.
+
+### Changed
+
+- Before a ninfer load the harness now probes the image's own serve
+  `--help` and caches the answer by image ID. A newer image gets
+  `--context-capacity` from `ninfer_context_capacity`; the legacy fork
+  keeps the historic `--kv-capacity` render byte for byte. Help that
+  names neither capacity flag refuses the load and names the image. The
+  probe runs only at a load, never at boot, and a probe failure never
+  falls back to a guessed dialect.
+- `--context-capacity` joined the harness-owned ninfer serve flags, so a
+  serve arg can no longer resize the pool the booking measured.
+  `--host-context-mib` and `--host-cache-capacity` stay open engine
+  options.
+
 ## v1.5.2 - 2026-11-25
 
 ### Added

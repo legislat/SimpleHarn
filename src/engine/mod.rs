@@ -600,6 +600,27 @@ pub trait EngineRuntime: Send + Sync {
 pub fn default_adapters(
     config: &crate::config::AppConfig,
 ) -> BTreeMap<String, Arc<dyn EngineAdapter>> {
+    // The no-cache form keeps the fixed legacy dialect: correct for a
+    // standalone map, and the byte-identical history every existing pin
+    // measures. Production boot goes through
+    // [`default_adapters_with_dialects`] so the ninfer adapter shares the
+    // live probe cache with the API load boundaries.
+    default_adapters_with_dialects(
+        config,
+        Arc::new(ninfer::NinferDialectCache::fixed(
+            ninfer::CapacityDialect::Legacy,
+        )),
+    )
+}
+
+/// [`default_adapters`] with the ninfer capacity-dialect cache the boot
+/// composition also hands to `ApiState`: the boundary probes the table, the
+/// adapter reads it, and no probe runs at boot.
+#[must_use]
+pub fn default_adapters_with_dialects(
+    config: &crate::config::AppConfig,
+    ninfer_dialects: Arc<ninfer::NinferDialectCache>,
+) -> BTreeMap<String, Arc<dyn EngineAdapter>> {
     let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
     if config.allow_mock_engine {
         tracing::warn!(
@@ -630,7 +651,8 @@ pub fn default_adapters(
                 config.wsl_distro.clone(),
                 config.wsl_account().unwrap_or_default(),
             )
-            .with_log_rotation(config.ninfer_log_max_size_mib, config.ninfer_log_max_files),
+            .with_log_rotation(config.ninfer_log_max_size_mib, config.ninfer_log_max_files)
+            .with_dialect_cache(ninfer_dialects),
         ),
     );
     adapters

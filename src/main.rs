@@ -389,7 +389,13 @@ async fn main() -> ExitCode {
             }
         });
     }
-    let adapters = simpleharn::engine::default_adapters(&config);
+    // The ninfer capacity-dialect cache: one table, two holders. The API
+    // load boundaries probe it before a swap and the ninfer adapter reads it
+    // at render. Building it starts nothing — the first probe runs at the
+    // first ninfer load.
+    let ninfer_dialects = Arc::new(simpleharn::engine::ninfer::NinferDialectCache::new());
+    let adapters =
+        simpleharn::engine::default_adapters_with_dialects(&config, Arc::clone(&ninfer_dialects));
     // Witness/runtime/scheduler are bind-cheap: the NVML witness
     // defers Nvml::init to its first sample (or the priming task below) and the
     // scheduler defers the catalog scan to its actor task, so no driver or
@@ -455,13 +461,16 @@ async fn main() -> ExitCode {
         scheduler_spawn_ms,
         ..simpleharn::api::BootTimings::default()
     };
-    let state = Arc::new(ApiState::new(
-        config.clone(),
-        scheduler.clone(),
-        listeners.clone(),
-        Arc::clone(&witness) as Arc<dyn simpleharn::budget::VramWitness>,
-        boot,
-    ));
+    let state = Arc::new(
+        ApiState::new(
+            config.clone(),
+            scheduler.clone(),
+            listeners.clone(),
+            Arc::clone(&witness) as Arc<dyn simpleharn::budget::VramWitness>,
+            boot,
+        )
+        .with_dialect_cache(ninfer_dialects),
+    );
     // Boot gate for the unauthenticated network bind: decided above, before
     // the scheduler, the catalog scan, and every listener. This re-check runs
     // in every build profile: a debug-only assert promises the refusal

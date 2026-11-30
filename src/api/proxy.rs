@@ -6,6 +6,7 @@
 //! `mod.rs`.
 
 use crate::config::CategoryId;
+use crate::model::ModelEntry;
 use crate::scheduler::{Reply, SchedulerStatus};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -75,7 +76,7 @@ async fn ensure_named(
             ),
         });
     }
-    let (port, serve_id) = swap_for_port(api, &entry.name, entry.category).await?;
+    let (port, serve_id) = swap_for_port(api, &entry.name, entry.category, Some(entry)).await?;
     Ok((entry.name.clone(), port, serve_id))
 }
 
@@ -105,8 +106,18 @@ async fn ensure_target(
             let default = api.default_model(listener.category);
             match default {
                 Some(model) => {
+                    // The default-model cold load is a load boundary too: the
+                    // entry resolves from the catalog so a ninfer default
+                    // probes its dialect before the swap, exactly like a
+                    // named request.
+                    let catalog = api.catalog().await?;
+                    let entry = match crate::catalog::resolve(&model, &catalog) {
+                        crate::catalog::Resolution::Found(entry) => Some(entry),
+                        crate::catalog::Resolution::None
+                        | crate::catalog::Resolution::Ambiguous(_) => None,
+                    };
                     let (port, serve_id) =
-                        swap_for_port(api, &model, listener.category).await?;
+                        swap_for_port(api, &model, listener.category, entry).await?;
                     Ok((model, port, serve_id))
                 }
                 None => Err(ApiError::BadRequest {
@@ -228,12 +239,19 @@ pub fn classify_send_failure(error: &reqwest::Error, port: u16) -> Result<RetryA
 }
 
 /// Ensures `model` is serving in `category`; returns its engine port and the
-/// engine's self-reported id.
+/// engine's self-reported id. `entry` is the caller's resolved catalog entry
+/// when it has one: the ninfer capacity dialect is probed from it before the
+/// swap (the request-triggered cold-load boundary), so an admitted launch
+/// renders a dialect the image speaks and a refusal costs no eviction.
 async fn swap_for_port(
     api: &ApiState,
     model: &str,
     category: CategoryId,
+    entry: Option<&ModelEntry>,
 ) -> Result<(u16, Option<String>), ApiError> {
+    if let Some(entry) = entry {
+        api.ensure_dialect(entry).await?;
+    }
     let reply = api
         .scheduler
         .swap(model, category)

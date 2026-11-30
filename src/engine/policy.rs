@@ -288,6 +288,7 @@ pub(crate) const NINFER_FORBIDDEN_SERVE_FLAGS: &[&str] = &[
     "--ssl-certfile",
     "--max-context",
     "--kv-capacity",
+    "--context-capacity",
     "--max-concurrency",
     "--kv-dtype",
 ];
@@ -339,6 +340,10 @@ pub(crate) const NINFER_SERVE_ARG_OWNERS: &[(&str, &str)] = &[
     (
         "--kv-capacity",
         "the `ninfer_profile` line owns the capacity figures the VRAM booking is computed from",
+    ),
+    (
+        "--context-capacity",
+        "the `ninfer_context_capacity` key owns the context pool the VRAM booking is computed from",
     ),
     (
         "--max-concurrency",
@@ -944,6 +949,7 @@ const NINFER_KNOBS: &[&str] = &[
     "ninfer_autostart",
     "ninfer_container",
     "ninfer_profile",
+    "ninfer_context_capacity",
     "ninfer_key",
     "ninfer_image",
     "ninfer_model_name",
@@ -1013,11 +1019,18 @@ pub(crate) fn expert_offload_engine(engine: &str) -> bool {
 /// a week of a serving engine never fills the distro). The pre-reap of our own
 /// name makes `docker run` idempotent, and the final echo is the
 /// machine-readable launch stamp the harness's readiness forensics read.
+///
+/// The capacity surface is one fragment (`{{CAPACITY_ARGS}}`) so a single
+/// template serves both image dialects: the legacy fork gets
+/// `--kv-capacity "<tokens>"` and a probed-new image gets
+/// `--context-capacity "<SIZE>"`, decided per load by the dialect probe in
+/// [`crate::engine::ninfer`]. `{{CAP_NOTE}}` carries the same figure into the
+/// header comment and the launch echo without shell quoting.
 pub(crate) const CANONICAL_NINFER_SCRIPT: &str = r#"#!/usr/bin/env bash
 # simpleharn canonical ninfer autostart - rendered by the harness from its embedded
 # template; staged content-addressed and launched INSTEAD of any operator script.
 # Do not edit the staged copy: it is rewritten from the model yaml before every load.
-# Profile {{PROFILE}} ({{PROFILE_SOURCE}}): ctx={{MAX_CTX}} kv={{KV_CAP}} conc={{CONC}} kv_dtype={{KV_DTYPE}}
+# Profile {{PROFILE}} ({{PROFILE_SOURCE}}): ctx={{MAX_CTX}} {{CAP_NOTE}} conc={{CONC}} kv_dtype={{KV_DTYPE}}
 set -euo pipefail
 # WSL sets HOME; a harness running inside the distro starts from the scrubbed
 # engine env, so resolve the account's home instead of aborting under `set -u`.
@@ -1069,13 +1082,13 @@ docker run -d --name "$NAME" \
   --host 0.0.0.0 \
   --port "$PORT" \
   --max-context "{{MAX_CTX}}" \
-  --kv-capacity "{{KV_CAP}}" \
+  {{CAPACITY_ARGS}} \
   --max-concurrency "{{CONC}}" \
   --kv-dtype "{{KV_DTYPE}}" \
   ${API_KEY_ARGS[@]+"${API_KEY_ARGS[@]}"} \
   {{MODEL_ID_ARG}}${SERVE_ARGS[@]+"${SERVE_ARGS[@]}"}
 
-echo "autostart: '$NAME' profile '{{PROFILE}}' (ctx={{MAX_CTX}} kv={{KV_CAP}} conc={{CONC}} kvdtype={{KV_DTYPE}} key=$([[ "$WITH_KEY" == key ]] && echo on || echo off)) on port $PUBLISH->$PORT"
+echo "autostart: '$NAME' profile '{{PROFILE}}' (ctx={{MAX_CTX}} {{CAP_NOTE}} conc={{CONC}} kvdtype={{KV_DTYPE}} key=$([[ "$WITH_KEY" == key ]] && echo on || echo off)) on port $PUBLISH->$PORT"
 "#;
 
 /// One cell of a forced launch token's value.

@@ -16,8 +16,10 @@
 //!   (load idempotency: a double-click attaches to the same job).
 
 use crate::config::{AppConfig, CategoryId, ConfigError};
+use crate::engine::ninfer::{CapacityDialect, NinferDialectCache};
 use crate::model::writeback::WritebackError;
 use crate::model::ModelEntry;
+use crate::ownership::NINFER_ENGINE;
 use crate::scheduler::{JobId, Reply, SchedulerError, SchedulerHandle};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
@@ -719,6 +721,12 @@ pub struct ApiState {
     pub listeners: crate::listeners::ListenerRegistry,
     /// The VRAM witness, shared with the scheduler.
     pub witness: Arc<dyn crate::budget::VramWitness>,
+    /// The ninfer capacity-dialect cache, the same `Arc` the ninfer adapter
+    /// holds: the two load boundaries probe through it before a swap and the
+    /// render reads the verdict. The default answers the fixed legacy dialect
+    /// and never probes (a test state must not reach docker); boot wires the
+    /// live probe cache through [`ApiState::with_dialect_cache`].
+    ninfer_dialects: Arc<NinferDialectCache>,
     /// Boot measures (§0.2), filled by `main` as boot progresses.
     pub boot: Arc<std::sync::RwLock<BootTimings>>,
     /// Runtime `default_model` overrides from `/har/config/default`, layered over
@@ -798,6 +806,7 @@ impl ApiState {
             scheduler,
             listeners,
             witness,
+            ninfer_dialects: Arc::new(NinferDialectCache::fixed(CapacityDialect::Legacy)),
             boot: Arc::new(std::sync::RwLock::new(boot)),
             default_overrides: Arc::new(Mutex::new(BTreeMap::new())),
             config_errors: Arc::new(Mutex::new(Vec::new())),
@@ -824,6 +833,79 @@ impl ApiState {
     #[must_use]
     pub fn requires_token(&self) -> bool {
         self.control_token.is_some()
+    }
+
+    /// Wires the live ninfer capacity-dialect cache (boot hands the same
+    /// `Arc` to [`crate::engine::default_adapters_with_dialects`], so the
+    /// boundary's probe result is what the adapter's render reads). The
+    /// default fixed-legacy state needs no wiring; only production boot calls
+    /// this.
+    #[must_use]
+    pub fn with_dialect_cache(mut self, dialects: Arc<NinferDialectCache>) -> Self {
+        self.ninfer_dialects = dialects;
+        self
+    }
+
+    /// The load-boundary probe: resolve the ninfer row's image capacity
+    /// dialect **before** the swap enters the scheduler, so a refusal costs
+    /// no eviction and an admitted launch renders a dialect the image
+    /// actually speaks. Non-ninfer rows answer `Ok` immediately, and a row
+    /// missing or misspelling `ninfer_image`/`ninfer_serve_cmd` also answers
+    /// `Ok`: the render owns those refusals and names the exact key — the
+    /// probe never runs a word the launch would not run. No boot path calls
+    /// this: booting the harness still starts nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - the catalog entry about to be swapped.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Upstream`] when the image's dialect cannot be determined:
+    /// the reason names the image and what the probe could not do. A probe
+    /// failure is never a silent fallback to either dialect.
+    pub async fn ensure_dialect(&self, entry: &ModelEntry) -> Result<(), ApiError> {
+        if entry.engine != NINFER_ENGINE {
+            return Ok(());
+        }
+        let Some(image) = entry
+            .raw
+            .get("ninfer_image")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(());
+        };
+        let serve_cmd = entry
+            .raw
+            .get("ninfer_serve_cmd")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .unwrap_or("ninfer-serve");
+        if !crate::engine::ninfer::valid_word(image)
+            || !crate::engine::ninfer::valid_word(serve_cmd)
+        {
+            // Malformed launch words die at render naming the key; probing
+            // them would hand docker a word the launch would never run.
+            return Ok(());
+        }
+        let user = self.config.wsl_account().unwrap_or_default();
+        match self
+            .ninfer_dialects
+            .ensure(&self.config.wsl_distro, user, image, serve_cmd)
+            .await
+        {
+            Ok(dialect) => {
+                tracing::debug!(
+                    model = %entry.name,
+                    image,
+                    ?dialect,
+                    "ninfer capacity dialect resolved for the load"
+                );
+                Ok(())
+            }
+            Err(reason) => Err(ApiError::Upstream { reason }),
+        }
     }
 
     /// Starts the one state pump that builds the merged document once per scheduler
@@ -1234,6 +1316,7 @@ async fn har_load(
     let entry = resolve_unique(model, &catalog, |query| ApiError::NotFound {
         what: format!("model `{query}`; known models are listed at each listener's /v1/models"),
     })?;
+    state.ensure_dialect(entry).await?;
     let reply = state
         .scheduler
         .swap(&entry.name, entry.category)

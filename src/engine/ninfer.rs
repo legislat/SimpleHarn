@@ -28,6 +28,7 @@ use super::{EngineAdapter, EngineError, LaunchSpec, ReadinessSpec};
 use crate::model::ModelEntry;
 use crate::ownership::{valid_container_name, NINFER_ENGINE};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// Defaults matching v3.3 `appconf` (operator-owned WSL coordinates).
 #[derive(Debug, Clone)]
@@ -50,6 +51,11 @@ pub struct NinferDefaults {
 pub struct NinferAdapter {
     /// WSL coordinates, wired from config at boot.
     pub defaults: NinferDefaults,
+    /// The image-ID-keyed capacity-dialect table the load boundary fills:
+    /// the render reads its verdict and never probes. A standalone adapter
+    /// carries the fixed legacy dialect (byte-identical history); production
+    /// wires the shared probe cache through [`Self::with_dialect_cache`].
+    dialects: Arc<NinferDialectCache>,
 }
 
 /// Whether `value` is safe to hand to WSL as a single word: the argv after
@@ -73,7 +79,10 @@ pub struct NinferAdapter {
 /// model these launch words are never admitted against it - wiring them
 /// through the shared admission call is the later custody slice. Until that
 /// slice lands, this buys no path-bound protection and none is claimed.
-fn valid_word(value: &str) -> bool {
+/// The load boundary reuses this same floor before it hands an image or a
+/// serve command to the dialect probe: a word the launch would never run is
+/// probed never.
+pub(crate) fn valid_word(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with('-')
         && value.chars().all(|c| {
@@ -219,14 +228,17 @@ pub fn declared_internal_port(entry: &ModelEntry) -> Option<u16> {
 }
 
 /// The identity an `engine_report` figure is comparable to: the selected profile
-/// **plus the `--kv-capacity` it resolves to** — the reserved KV is what binds the
+/// **plus the capacity figure it reserves** — the reserved KV is what binds the
 /// figure, and a custom profile's override line can move the capacity without the
 /// name changing, so comparing the name alone (the first cut) let an edited
 /// `ninfer_profile_<name>: … kv=…` keep certifying a reservation it no longer
-/// describes. `None` = nothing to compare against: an invalid name/line here was
-/// already (or will be) refused at launch, and a voided-on-unresolvable pair is the
-/// safe landing. Shared by the spawn anchor and the scan-time void rule, so the two
-/// can never resolve a profile differently.
+/// describes. A row that declares `ninfer_context_capacity` carries that spelled
+/// value instead of the legacy `kv`: for a new-dialect image the context pool —
+/// not the legacy token figure — is what the launch reserves. `None` = nothing to
+/// compare against: an invalid name/line here was already (or will be) refused at
+/// launch, and a voided-on-unresolvable pair is the safe landing. Shared by the
+/// spawn anchor and the scan-time void rule, so the two can never resolve a
+/// profile differently.
 #[must_use]
 pub fn profile_stamp(raw: &BTreeMap<String, String>) -> Option<String> {
     let profile = raw
@@ -239,11 +251,68 @@ pub fn profile_stamp(raw: &BTreeMap<String, String>) -> Option<String> {
     let (kv, source) = profile_override("scan", raw, &profile)
         .ok()
         .map(|(_, kv, _, _, source)| (kv, source))?;
+    if let Some(capacity) = row_capacity_value(raw) {
+        return Some(format!("{profile}:cap{capacity}"));
+    }
     Some(if source == "built-in" {
         profile
     } else {
         format!("{profile}:kv{kv}")
     })
+}
+
+/// The row's `ninfer_context_capacity` value — trimmed, present, non-empty —
+/// or `None`. Its presence is the new-dialect signal the render, the identity
+/// stamp, and the legacy `kv`-covers-`ctx` rule share one definition of; the
+/// image's probed dialect decides whether the row may carry it at all.
+fn row_capacity_value(raw: &BTreeMap<String, String>) -> Option<String> {
+    raw.get(CONTEXT_CAPACITY_KEY)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Whether a `ninfer_context_capacity` value is admissible: the word `auto`
+/// (the engine sizes the pool itself), or a byte-size token — digits with an
+/// optional `.digits` fraction, an optional `K`/`M`/`G`/`T`/`P` multiplier,
+/// and an optional `B`/`iB` unit, all case-insensitive (`536870912`, `512M`,
+/// `512MB`, `512MiB`, `1.5G`). A `iB` without a multiplier is refused: a
+/// binary unit with no prefix names no scale.
+fn valid_capacity_value(value: &str) -> bool {
+    if value == "auto" {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    let mut i = 0usize;
+    let digits = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == digits {
+        return false;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac {
+            return false;
+        }
+    }
+    let multiplied = i < bytes.len()
+        && matches!(
+            bytes[i].to_ascii_uppercase(),
+            b'K' | b'M' | b'G' | b'T' | b'P'
+        );
+    if multiplied {
+        i += 1;
+    }
+    if i == bytes.len() {
+        return true;
+    }
+    let unit = &value[i..];
+    unit.eq_ignore_ascii_case("b") || (multiplied && unit.eq_ignore_ascii_case("ib"))
 }
 
 /// The context a ninfer row actually serves: the max-context of the profile its
@@ -413,7 +482,13 @@ struct NinferParams {
     profile: String,
     profile_source: String,
     max_ctx: String,
-    kv_cap: String,
+    /// The rendered capacity serve fragment for the image's dialect:
+    /// `--kv-capacity "<tokens>"` (legacy) or `--context-capacity "<SIZE>"`
+    /// (new), substituted into the template's single capacity line.
+    capacity_args: String,
+    /// The same figure in note form (`kv=…` / `context-capacity=…`) for the
+    /// script header comment and the launch echo, shell-quote-free.
+    cap_note: String,
     conc: String,
     kv_dtype: String,
     name: String,
@@ -572,9 +647,15 @@ fn profile_override(
             ALLOWED_KV_DTYPES.join(", ")
         )));
     }
-    if kv
-        .parse::<u64>()
-        .is_ok_and(|kv_n| ctx.parse::<u64>().is_ok_and(|ctx_n| kv_n < ctx_n))
+    // The `kv` figure is the legacy token capacity that must cover the served
+    // context. A row that declares `ninfer_context_capacity` sizes its pool
+    // through that key instead, so the legacy figure bounds nothing there and
+    // the covers-context rule must not refuse it (the same key presence the
+    // identity stamp reads).
+    if row_capacity_value(raw).is_none()
+        && kv
+            .parse::<u64>()
+            .is_ok_and(|kv_n| ctx.parse::<u64>().is_ok_and(|ctx_n| kv_n < ctx_n))
     {
         return Err(rejected(format!(
             "`{key}` cannot serve a context (ctx={ctx}) it has no KV pool for (kv={kv})"
@@ -585,12 +666,15 @@ fn profile_override(
 
 /// Collects and validates every template parameter from the model's yaml. Every
 /// refusal names the key the operator has to fix (G6); nothing is defaulted except
-/// the documented optional keys.
+/// the documented optional keys. The capacity fragment is dialect-owned: the
+/// probed (or fixed) verdict decides between the legacy `--kv-capacity` and the
+/// new `--context-capacity`, and an unprobed image refuses rather than guessing.
 fn template_params(
     model: &ModelEntry,
     container: &str,
     log_max_size_mib: u32,
     log_max_files: u32,
+    dialects: &NinferDialectCache,
 ) -> Result<NinferParams, EngineError> {
     let row = super::policy::engine_policy(NINFER_ENGINE)
         .expect("the compiled-in table ships a ninfer row");
@@ -669,6 +753,67 @@ fn template_params(
         optional_param(model, "ninfer_profile").unwrap_or_else(|| DEFAULT_PROFILE.to_string());
     let (max_ctx, kv_cap, conc, kv_dtype, profile_source) =
         profile_override(&model.name, &model.raw, &profile)?;
+    // The capacity fragment, one serve line, two image dialects. The verdict
+    // comes from the load boundary's probe cache (spec/preflight stays pure:
+    // it reads the table, it never runs docker here). A row that names the
+    // key against a legacy image, or omits it against a new image, is a
+    // refusal that names the key; an unprobed image is a refusal that names
+    // the image — never a silent fallback to either dialect. Key presence (not
+    // a non-empty value) decides a legacy refusal: a `ninfer_context_capacity:`
+    // spelled but left blank on a legacy row is still the operator naming that
+    // key, so it is refused by name, exactly as a filled value is. Only a truly
+    // absent key reads as a legacy row.
+    let key_declared = model.raw.contains_key(CONTEXT_CAPACITY_KEY);
+    let capacity = row_capacity_value(&model.raw);
+    let (capacity_args, cap_note) = match (dialects.lookup(&image, &serve_cmd), key_declared) {
+        (Some(CapacityDialect::Legacy), false) => (
+            format!("{CAPACITY_FLAG_LEGACY} \"{kv_cap}\""),
+            format!("kv={kv_cap}"),
+        ),
+        (Some(CapacityDialect::Legacy), true) => {
+            return Err(rejected(format!(
+                "`{CONTEXT_CAPACITY_KEY}` is refused for image `{image}`: the probed serve \
+                 command speaks the legacy capacity dialect ({CAPACITY_FLAG_LEGACY}); size the \
+                 pool through the profile `kv` figure and remove the key"
+            )))
+        }
+        (Some(CapacityDialect::New), _) => match capacity {
+            None => {
+                return Err(EngineError::MissingField {
+                    model: model.name.clone(),
+                    field: CONTEXT_CAPACITY_KEY.to_string(),
+                })
+            }
+            Some(value) => {
+                if !valid_capacity_value(&value) {
+                    return Err(rejected(format!(
+                        "`{CONTEXT_CAPACITY_KEY}` must be `auto` or a byte size (digits with an \
+                         optional `.digits` fraction, optional K/M/G/T/P, optional B or iB, \
+                         case-insensitive, e.g. 512MiB): {value}"
+                    )));
+                }
+                if value == "auto" {
+                    tracing::warn!(
+                        model = %model.name,
+                        image = %image,
+                        "`ninfer_context_capacity=auto`: the engine sizes the KV pool itself and \
+                         the pool is NOT booked as the profile kv figure"
+                    );
+                }
+                (
+                    format!("{CAPACITY_FLAG_NEW} \"{value}\""),
+                    format!("context-capacity={value}"),
+                )
+            }
+        },
+        (None, _) => {
+            return Err(rejected(format!(
+                "the capacity dialect of image `{image}` was not probed: the harness asks the \
+                 image's `{serve_cmd} --help` once at the load boundary before it renders a \
+                 launch; load the model through the harness API"
+            )))
+        }
+    };
     // The row's `extra_words` contract, re-run at render (defense in depth):
     // the scan refuses a hostile file with this same check, and a hand-built
     // entry that bypassed the scan meets the identical typed refusal here.
@@ -762,7 +907,8 @@ fn template_params(
         profile,
         profile_source,
         max_ctx,
-        kv_cap,
+        capacity_args,
+        cap_note,
         conc,
         kv_dtype,
         name: container.to_string(),
@@ -822,7 +968,8 @@ fn render_canonical(params: &NinferParams) -> Result<String, EngineError> {
         .replace("{{PROFILE_SOURCE}}", &params.profile_source)
         .replace("{{PROFILE}}", &params.profile)
         .replace("{{MAX_CTX}}", &params.max_ctx)
-        .replace("{{KV_CAP}}", &params.kv_cap)
+        .replace("{{CAP_NOTE}}", &params.cap_note)
+        .replace("{{CAPACITY_ARGS}}", &params.capacity_args)
         .replace("{{CONC}}", &params.conc)
         .replace("{{KV_DTYPE}}", &params.kv_dtype)
         .replace("{{NAME}}", &params.name)
@@ -866,6 +1013,312 @@ pub(crate) fn legacy_removed_sentence(script: &str) -> String {
     )
 }
 
+/// The capacity CLI one image's server speaks, decided by the load-boundary
+/// probe and never by a per-row boolean: the fork's dialect takes
+/// `--kv-capacity <tokens>` and the newer image dialect takes
+/// `--context-capacity <SIZE>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapacityDialect {
+    /// The `iamwavecut/ninfer-all` fork spelling (`--kv-capacity`, tokens).
+    Legacy,
+    /// The master spelling from commit 22c225b0 (`--context-capacity`, bytes).
+    New,
+}
+
+/// The capacity flag each dialect renders, the one spelling the render, the
+/// help classification, and the refusals share.
+pub(crate) const CAPACITY_FLAG_NEW: &str = "--context-capacity";
+/// See [`CAPACITY_FLAG_NEW`].
+pub(crate) const CAPACITY_FLAG_LEGACY: &str = "--kv-capacity";
+/// The typed row key that carries the new-dialect context pool size: `auto`
+/// or a byte-size token, validated by [`valid_capacity_value`]. Its presence
+/// on a row is the new-dialect signal the render, the identity stamp, and the
+/// legacy covers-context rule read.
+pub(crate) const CONTEXT_CAPACITY_KEY: &str = "ninfer_context_capacity";
+
+/// Which capacity flag a server's own `--help` text names: `--context-capacity`
+/// answers New first (a newer help may still mention the old name in a
+/// deprecation note; the old help cannot name the new one), `--kv-capacity`
+/// answers Legacy, and text that names neither is `None` — a refusal, never a
+/// guessed dialect.
+#[must_use]
+fn classify_capacity_help(help: &str) -> Option<CapacityDialect> {
+    if help.contains(CAPACITY_FLAG_NEW) {
+        Some(CapacityDialect::New)
+    } else if help.contains(CAPACITY_FLAG_LEGACY) {
+        Some(CapacityDialect::Legacy)
+    } else {
+        None
+    }
+}
+
+/// The probe the live cache runs: the two bounded docker control commands
+/// through the shared WSL command machinery, or the test's scripted fake. No
+/// production path ever constructs the fake.
+#[derive(Debug)]
+enum Probe {
+    Real,
+    #[cfg(test)]
+    Fake(Arc<FakeProbe>),
+}
+
+impl Probe {
+    async fn image_id(&self, distro: &str, user: &str, image: &str) -> Result<String, String> {
+        match self {
+            Probe::Real => crate::process::docker_image_id(distro, user, image).await,
+            #[cfg(test)]
+            Probe::Fake(probe) => probe.image_id(image),
+        }
+    }
+
+    async fn serve_help(
+        &self,
+        distro: &str,
+        user: &str,
+        image: &str,
+        serve_cmd: &str,
+    ) -> Result<String, String> {
+        match self {
+            Probe::Real => crate::process::docker_serve_help(distro, user, image, serve_cmd).await,
+            #[cfg(test)]
+            Probe::Fake(probe) => probe.serve_help(image, serve_cmd),
+        }
+    }
+}
+
+/// One live cache's tables: the (image tag, serve command) coordinate → what
+/// was probed for it, and image ID → the shared verdict. A rebuilt tag moves
+/// the ID, and the boundary's every-load re-inspect catches exactly that. The
+/// table keys on the serve command too, so two rows that share one image tag
+/// under different `ninfer_serve_cmd` values keep independent verdicts instead
+/// of overwriting each other.
+#[derive(Debug, Default)]
+struct LiveTable {
+    /// (image tag, serve command) → (image ID, dialect).
+    by_image: BTreeMap<(String, String), (String, CapacityDialect)>,
+    /// image ID → (serve command the verdict was taken under, dialect): rows
+    /// sharing one image share one verdict without sharing a tag.
+    by_id: BTreeMap<String, (String, CapacityDialect)>,
+}
+
+/// The cache's two faces: a fixed dialect that answers without probing (the
+/// standalone adapter and every test state), or the live table the load
+/// boundary fills through the probe.
+#[derive(Debug)]
+enum DialectState {
+    Fixed(CapacityDialect),
+    Live {
+        probe: Probe,
+        table: Mutex<LiveTable>,
+    },
+}
+
+/// The process-wide ninfer capacity-dialect cache, shared by pointer between
+/// the two load boundaries and the ninfer adapter (no global mutable state:
+/// boot builds one `Arc` and hands it to both). The boundary calls
+/// [`Self::ensure`] before every swap; the render calls [`Self::lookup`]. The
+/// probe re-inspects the image ID on every ensure and re-runs `--help` only
+/// when the ID or the serve command changed, so a rebuilt tag re-probes and a
+/// stable tag never repeats a container start. Nothing here runs at boot.
+#[derive(Debug)]
+pub struct NinferDialectCache {
+    state: DialectState,
+}
+
+impl Default for NinferDialectCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NinferDialectCache {
+    /// The probe-backed cache production boots with: the first load of an
+    /// image asks the image itself, through docker, with no engine ticket,
+    /// port, or claim involved.
+    #[must_use]
+    pub fn new() -> Self {
+        NinferDialectCache {
+            state: DialectState::Live {
+                probe: Probe::Real,
+                table: Mutex::new(LiveTable::default()),
+            },
+        }
+    }
+
+    /// A cache that answers one fixed dialect and never probes: the seam
+    /// behind `NinferAdapter::new` (legacy, the byte-identical history) and
+    /// behind every pin that wants a decided dialect without docker.
+    #[must_use]
+    pub(crate) fn fixed(dialect: CapacityDialect) -> Self {
+        NinferDialectCache {
+            state: DialectState::Fixed(dialect),
+        }
+    }
+
+    /// The render-side read: the probed dialect for this exact tag and serve
+    /// command, or `None` when the boundary never probed this row — the
+    /// render then refuses naming the image; it never guesses.
+    #[must_use]
+    pub(crate) fn lookup(&self, image: &str, serve_cmd: &str) -> Option<CapacityDialect> {
+        match &self.state {
+            DialectState::Fixed(dialect) => Some(*dialect),
+            DialectState::Live { table, .. } => table
+                .lock()
+                .expect("dialect table lock poisoned by a writer panic")
+                .by_image
+                .get(&(image.to_string(), serve_cmd.to_string()))
+                .map(|(_, dialect)| *dialect),
+        }
+    }
+
+    /// The boundary probe: identify the image, reuse a stored verdict when
+    /// the ID and serve command still match, and only then ask the image's
+    /// own `--help`. A failure at any step is a named refusal (`Err` reason)
+    /// — the load never falls back to a guessed dialect.
+    ///
+    /// # Arguments
+    ///
+    /// * `distro` / `user` - the config's WSL coordinates.
+    /// * `image` - the `ninfer_image` tag as the row spells it.
+    /// * `serve_cmd` - the `ninfer_serve_cmd` (default `ninfer-serve`).
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming the image (or the missing coordinate) and what the
+    /// probe could not do; the API surfaces it verbatim as the load refusal.
+    pub async fn ensure(
+        &self,
+        distro: &str,
+        user: &str,
+        image: &str,
+        serve_cmd: &str,
+    ) -> Result<CapacityDialect, String> {
+        let (probe, table) = match &self.state {
+            DialectState::Fixed(dialect) => return Ok(*dialect),
+            DialectState::Live { probe, table } => (probe, table),
+        };
+        if distro.trim().is_empty() || user.trim().is_empty() {
+            return Err(
+                "the ninfer capacity dialect cannot be probed: `wsl_distro`/`wsl_user` is not \
+                 set in the config file: name the WSL coordinates that host the image"
+                    .to_string(),
+            );
+        }
+        let image_id = probe.image_id(distro, user, image).await?;
+        {
+            let cached = table
+                .lock()
+                .expect("dialect table lock poisoned by a writer panic");
+            if let Some((cached_id, dialect)) = cached
+                .by_image
+                .get(&(image.to_string(), serve_cmd.to_string()))
+            {
+                if cached_id == &image_id {
+                    return Ok(*dialect);
+                }
+            }
+            if let Some((cached_cmd, dialect)) = cached.by_id.get(&image_id) {
+                if cached_cmd == serve_cmd {
+                    let dialect = *dialect;
+                    drop(cached);
+                    table
+                        .lock()
+                        .expect("dialect table lock poisoned by a writer panic")
+                        .by_image
+                        .insert(
+                            (image.to_string(), serve_cmd.to_string()),
+                            (image_id, dialect),
+                        );
+                    return Ok(dialect);
+                }
+            }
+        }
+        let help = probe.serve_help(distro, user, image, serve_cmd).await?;
+        let dialect = classify_capacity_help(&help).ok_or_else(|| {
+            format!(
+                "image `{image}` names neither {CAPACITY_FLAG_NEW} nor {CAPACITY_FLAG_LEGACY} \
+                 in `{serve_cmd} --help`: the harness cannot size its KV pool, so the load is \
+                 refused"
+            )
+        })?;
+        let mut cached = table
+            .lock()
+            .expect("dialect table lock poisoned by a writer panic");
+        cached.by_image.insert(
+            (image.to_string(), serve_cmd.to_string()),
+            (image_id.clone(), dialect),
+        );
+        cached
+            .by_id
+            .insert(image_id, (serve_cmd.to_string(), dialect));
+        Ok(dialect)
+    }
+
+    /// A live cache driven by a scripted probe: the seam behind every pin that
+    /// exercises the probe/cache logic and the load boundary without docker.
+    /// An empty [`FakeProbe`] models a probe that cannot identify its image, so
+    /// the boundary refuses — the pin a load-boundary test needs.
+    #[cfg(test)]
+    pub(crate) fn with_fake_probe(probe: Arc<FakeProbe>) -> Self {
+        NinferDialectCache {
+            state: DialectState::Live {
+                probe: Probe::Fake(probe),
+                table: Mutex::new(LiveTable::default()),
+            },
+        }
+    }
+}
+
+/// The test probe: a scripted image table with call counters, so a pin proves
+/// exactly when the cache did and did not start a container. No pin that
+/// builds a production cache ever reaches docker.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct FakeProbe {
+    /// image tag → (image ID, `--help` text); rewritten between ensures to
+    /// model a rebuilt tag.
+    images: Mutex<BTreeMap<String, (String, String)>>,
+    inspects: std::sync::atomic::AtomicUsize,
+    helps: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl FakeProbe {
+    fn set(&self, tag: &str, id: &str, help: &str) {
+        self.images
+            .lock()
+            .expect("fake probe lock poisoned by a writer panic")
+            .insert(tag.to_string(), (id.to_string(), help.to_string()));
+    }
+
+    fn image_id(&self, image: &str) -> Result<String, String> {
+        self.inspects
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.images
+            .lock()
+            .expect("fake probe lock poisoned by a writer panic")
+            .get(image)
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| format!("image `{image}` is not in the test table"))
+    }
+
+    fn serve_help(&self, image: &str, _serve_cmd: &str) -> Result<String, String> {
+        self.helps
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.images
+            .lock()
+            .expect("fake probe lock poisoned by a writer panic")
+            .get(image)
+            .map(|(_, help)| help.clone())
+            .ok_or_else(|| format!("image `{image}` is not in the test table"))
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.inspects.load(Relaxed), self.helps.load(Relaxed))
+    }
+}
+
 impl NinferAdapter {
     /// Creates the adapter with the config's WSL coordinates and the shipped log
     /// rotation defaults. Production wires the rotation from config through
@@ -879,7 +1332,20 @@ impl NinferAdapter {
                 log_max_size_mib: crate::config::default_ninfer_log_max_size_mib(),
                 log_max_files: crate::config::default_ninfer_log_max_files(),
             },
+            dialects: Arc::new(NinferDialectCache::fixed(CapacityDialect::Legacy)),
         }
+    }
+
+    /// Wires the shared probe cache the boot composition builds (the same
+    /// `Arc` the API load boundaries hold): the render then answers each
+    /// image's probed dialect, and a row whose image was never probed refuses
+    /// naming the image instead of guessing. The standalone default is the
+    /// fixed legacy dialect, so an adapter built without this setter renders
+    /// exactly what the harness always rendered.
+    #[must_use]
+    pub fn with_dialect_cache(mut self, dialects: Arc<NinferDialectCache>) -> Self {
+        self.dialects = dialects;
+        self
     }
 
     /// Overrides the per-container log rotation the canonical script renders, from
@@ -972,6 +1438,7 @@ impl EngineAdapter for NinferAdapter {
             &container,
             self.defaults.log_max_size_mib,
             self.defaults.log_max_files,
+            &self.dialects,
         )?;
         let script = render_canonical(&params)?;
         let script_path = format!(
@@ -1627,6 +2094,503 @@ mod tests {
                 && reason.contains("must be a port number")
                 && reason.contains("80a4"),
             "the refusal must keep naming key and raw text: {reason}"
+        );
+    }
+
+    /// An adapter wired to a cache that answers one fixed dialect (the seam
+    /// production replaces with the shared probe table).
+    fn adapter_with_dialect(dialect: CapacityDialect) -> NinferAdapter {
+        NinferAdapter::new("Ubuntu", "ops")
+            .with_dialect_cache(Arc::new(NinferDialectCache::fixed(dialect)))
+    }
+
+    /// The legacy render must stay byte-identical to the pre-dialect line:
+    /// the capacity serve line, the header comment, and the launch echo
+    /// carry the `kv` spelling exactly as they always did. Falsifier: break
+    /// the `{{CAP_NOTE}}`/`{{CAPACITY_ARGS}}` substitution into the new
+    /// spelling and every leg goes red; keep the `--kv-capacity` text but
+    /// shift one space and the exact line match still refuses.
+    #[test]
+    fn the_legacy_render_is_byte_identical_to_the_pre_dialect_line() {
+        let script = NinferAdapter::new("Ubuntu", "ops")
+            .spec(&entry(&template_pairs()), 18109)
+            .expect("legacy renders")
+            .script
+            .expect("renders");
+        for exact in [
+            "# Profile b (built-in): ctx=262144 kv=262144 conc=1 kv_dtype=fp8",
+            "  --kv-capacity \"262144\" \\",
+            "echo \"autostart: '$NAME' profile 'b' (ctx=262144 kv=262144 conc=1 kvdtype=fp8 key=$([[ \"$WITH_KEY\" == key ]] && echo on || echo off)) on port $PUBLISH->$PORT\"",
+        ] {
+            assert!(
+                script.lines().any(|line| line == exact),
+                "the legacy render must carry this line exactly: {exact}\nwas:\n{script}"
+            );
+        }
+        assert!(!script.contains("--context-capacity"), "{script}");
+        assert!(!script.contains("context-capacity"), "{script}");
+    }
+
+    /// A probed-new image renders the new dialect from the typed key and
+    /// never the old flag: `--max-context` from the profile, the spelled
+    /// byte size into `--context-capacity`, both notes updated. Falsifier:
+    /// render the legacy fragment for a New verdict and the exact line and
+    /// the absence assert both fail.
+    #[test]
+    fn the_new_dialect_render_emits_context_capacity_and_never_kv_capacity() {
+        let mut pairs = template_pairs();
+        pairs.push(("ninfer_context_capacity", "512MiB"));
+        let script = adapter_with_dialect(CapacityDialect::New)
+            .spec(&entry(&pairs), 18109)
+            .expect("new dialect renders")
+            .script
+            .expect("renders");
+        assert!(
+            script
+                .lines()
+                .any(|line| line == "  --context-capacity \"512MiB\" \\"),
+            "{script}"
+        );
+        assert!(script.contains("--max-context \"262144\""), "{script}");
+        assert!(
+            script
+                .lines()
+                .any(|line| line
+                    == "# Profile b (built-in): ctx=262144 context-capacity=512MiB conc=1 kv_dtype=fp8"),
+            "{script}"
+        );
+        assert!(!script.contains("--kv-capacity"), "{script}");
+        assert!(!script.contains("kv=262144"), "{script}");
+    }
+
+    /// A new-dialect row is not complete without the capacity key: the
+    /// refusal is the MissingField voice naming the exact key the operator
+    /// must write (the same voice as every other required template key).
+    /// Falsifier: default `auto` (rejected as a design direction) or drop
+    /// the requirement and the load renders a pool figure nobody chose.
+    #[test]
+    fn a_new_dialect_row_without_the_capacity_key_is_a_missing_key_refusal() {
+        let err = adapter_with_dialect(CapacityDialect::New)
+            .spec(&entry(&template_pairs()), 18109)
+            .expect_err("the key is required for a new image");
+        match err {
+            EngineError::MissingField { field, .. } => {
+                assert_eq!(field, CONTEXT_CAPACITY_KEY);
+            }
+            other => panic!("expected a MissingField naming the key, got {other:?}"),
+        }
+    }
+
+    /// The same key on a legacy image is a refusal that names the key: the
+    /// fork would exit on the unknown flag, and the operator's figure would
+    /// silently bound nothing. Falsifier: render the legacy fragment and
+    /// ignore the key and the row launches with a pool the key never set.
+    #[test]
+    fn a_legacy_row_declaring_the_capacity_key_is_refused_naming_the_key() {
+        let mut pairs = template_pairs();
+        pairs.push(("ninfer_context_capacity", "512MiB"));
+        let reason = refused(&pairs);
+        assert!(reason.contains(CONTEXT_CAPACITY_KEY), "{reason}");
+        assert!(reason.contains("ninfer:local"), "{reason}");
+    }
+
+    /// A present-but-blank key on a probed-legacy row is still the operator
+    /// naming that key, so it is refused by name exactly like a filled value —
+    /// MODELS says the pair is refused, not silently ignored. Only a truly
+    /// absent key reads as legacy. Falsifier: treat a blank value as absent and
+    /// the legacy row renders `--kv-capacity` while the operator believes a
+    /// (blank) `ninfer_context_capacity` sizes the pool.
+    #[test]
+    fn a_legacy_row_with_a_blank_capacity_key_is_refused_naming_the_key() {
+        let mut pairs = template_pairs();
+        pairs.push(("ninfer_context_capacity", ""));
+        let reason = refused(&pairs);
+        assert!(reason.contains(CONTEXT_CAPACITY_KEY), "{reason}");
+        assert!(reason.contains("ninfer:local"), "{reason}");
+    }
+
+    /// The typed value is `auto` or a byte-size token, nothing else: the
+    /// accept set is the grammar (digits, optional fraction, optional
+    /// K/M/G/T/P, optional B/iB, any case); every other spelling is a
+    /// refusal naming the key. `auto` renders verbatim — the engine sizes
+    /// the pool, and the render logs that the figure is not booked as the
+    /// profile kv. Falsifier: pass any value through and a typo reaches
+    /// `ninfer-serve` as a pool size the booking never measured.
+    #[test]
+    fn the_capacity_value_is_a_byte_size_or_auto_and_everything_else_refuses() {
+        for good in [
+            "536870912",
+            "1024B",
+            "512M",
+            "512MB",
+            "512MiB",
+            "512mib",
+            "1.5G",
+            "1.5GiB",
+            "20t",
+            "8P",
+            "auto",
+        ] {
+            let mut pairs = template_pairs();
+            pairs.push(("ninfer_context_capacity", good));
+            let script = adapter_with_dialect(CapacityDialect::New)
+                .spec(&entry(&pairs), 18109)
+                .unwrap_or_else(|e| panic!("{good} must render: {e}"))
+                .script
+                .expect("renders");
+            assert!(
+                script.contains(&format!("  --context-capacity \"{good}\" \\")),
+                "{good}: {script}"
+            );
+        }
+        for bad in [
+            "512Q",
+            "1024iB",
+            "512.",
+            ".5G",
+            "1e9",
+            "0x10",
+            "M",
+            "auto-pool",
+            "au",
+            "AuTo",
+            "512 iB",
+            "1.5.5G",
+            "+512M",
+        ] {
+            let mut pairs = template_pairs();
+            pairs.push(("ninfer_context_capacity", bad));
+            let reason =
+                match adapter_with_dialect(CapacityDialect::New).spec(&entry(&pairs), 18109) {
+                    Err(EngineError::Rejected { reason, .. }) => reason,
+                    other => panic!("{bad} must refuse, got {other:?}"),
+                };
+            assert!(reason.contains(CONTEXT_CAPACITY_KEY), "{bad}: {reason}");
+        }
+    }
+
+    /// The identity folds the resolved capacity into the new-dialect stamp,
+    /// so an edit to the key still voids an `engine_report` figure; the
+    /// legacy spellings keep their historic shape exactly. Falsifier: keep
+    /// stamping the legacy `kv` for a row that sizes through the key and an
+    /// edited key leaves the stale reservation certified.
+    #[test]
+    fn the_stamp_folds_the_capacity_key_in_and_keeps_the_legacy_shapes() {
+        assert_eq!(
+            profile_stamp(&raw(&[
+                ("ninfer_profile", "lt"),
+                ("ninfer_profile_lt", "ctx=16384 kv=32768 conc=2"),
+                ("ninfer_context_capacity", "512MiB"),
+            ]))
+            .as_deref(),
+            Some("lt:cap512MiB")
+        );
+        assert_eq!(
+            profile_stamp(&raw(&[("ninfer_context_capacity", "auto")])).as_deref(),
+            Some("b:capauto")
+        );
+        // No key: today's shapes, untouched.
+        assert_eq!(profile_stamp(&raw(&[])).as_deref(), Some("b"));
+        assert_eq!(
+            profile_stamp(&raw(&[
+                ("ninfer_profile", "lt"),
+                ("ninfer_profile_lt", "ctx=16384 kv=32768 conc=2"),
+            ]))
+            .as_deref(),
+            Some("lt:kv32768")
+        );
+        // effective_context answers the profile max-context with the key set too.
+        assert_eq!(
+            effective_context(&raw(&[("ninfer_context_capacity", "512MiB")])).as_deref(),
+            Some("262144")
+        );
+    }
+
+    /// `kv` covers `ctx` is the legacy rule: a row that sizes its pool
+    /// through `ninfer_context_capacity` keeps the profile `kv` as legacy
+    /// bookkeeping, so the rule must not refuse it. The same line without
+    /// the key still refuses. Falsifier: keep enforcing the rule for
+    /// key-carrying rows and the new-dialect launch dies on a figure it
+    /// never renders.
+    #[test]
+    fn the_covers_context_rule_applies_only_without_the_capacity_key() {
+        let mut pairs = template_pairs();
+        pairs.push(("ninfer_profile", "lt"));
+        pairs.push(("ninfer_profile_lt", "ctx=32768 kv=16384 conc=1"));
+        pairs.push(("ninfer_context_capacity", "512MiB"));
+        adapter_with_dialect(CapacityDialect::New)
+            .spec(&entry(&pairs), 18109)
+            .expect("a new-dialect row is not bound by the legacy kv floor");
+        let no_key: Vec<(&str, &str)> = pairs
+            .iter()
+            .filter(|(k, _)| *k != "ninfer_context_capacity")
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        let reason = refused(&no_key);
+        assert!(reason.contains("no KV pool for"), "{reason}");
+    }
+
+    /// `--context-capacity` joins the harness-owned set: the exact spelling
+    /// and a strict abbreviation both refuse in `ninfer_serve_args`, naming
+    /// the owner, while the host-cache family stays the engine option the
+    /// operator documented. Falsifier: drop the flag from the denylist and
+    /// a serve arg resizes the pool the booking measured; add `--host-cache-
+    /// capacity` by mistake and a documented knob needs an adapter hotfix.
+    #[test]
+    fn the_context_capacity_flag_is_owned_and_the_host_cache_family_passes() {
+        for bad in [
+            "--context-capacity 512MiB",
+            "--context-capacity=512MiB",
+            "--context-cap",
+            "--context",
+        ] {
+            let mut pairs = template_pairs();
+            pairs.retain(|(k, _)| *k != "ninfer_serve_args");
+            pairs.push(("ninfer_serve_args", bad));
+            let reason = refused(&pairs);
+            assert!(reason.contains("harness-owned flag"), "{bad}: {reason}");
+            assert!(reason.contains(CONTEXT_CAPACITY_KEY), "{bad}: {reason}");
+        }
+        for good in ["--host-cache-capacity 2048", "--host-context-mib 2048"] {
+            let mut pairs = template_pairs();
+            pairs.retain(|(k, _)| *k != "ninfer_serve_args");
+            pairs.push(("ninfer_serve_args", good));
+            let spec = NinferAdapter::new("Ubuntu", "ops")
+                .spec(&entry(&pairs), 18109)
+                .unwrap_or_else(|e| panic!("{good} is an engine option: {e}"));
+            let script = spec.script.expect("renders");
+            let line = script
+                .lines()
+                .find(|l| l.starts_with("SERVE_ARGS=("))
+                .expect("serve args line");
+            assert!(
+                line.contains(&format!("\"{}\"", good.split(' ').next().unwrap())),
+                "{script}"
+            );
+        }
+    }
+
+    /// The render never guesses a dialect: an adapter wired to the live
+    /// table that the boundary never filled refuses naming the image.
+    /// Falsifier: fall back to Legacy on a miss and a new image launches
+    /// with the old flag and exits on the unknown argument — the exact
+    /// defect this task removes.
+    #[test]
+    fn an_unprobed_image_refuses_the_render_naming_the_image() {
+        let adapter = NinferAdapter::new("Ubuntu", "ops").with_dialect_cache(Arc::new(
+            NinferDialectCache::with_fake_probe(Arc::new(FakeProbe::default())),
+        ));
+        let err = adapter
+            .spec(&entry(&template_pairs()), 18109)
+            .expect_err("no probe, no render");
+        let EngineError::Rejected { reason, .. } = err else {
+            panic!("expected a Rejected refusal, got {err:?}");
+        };
+        assert!(reason.contains("ninfer:local"), "{reason}");
+        assert!(reason.contains("not probed"), "{reason}");
+    }
+
+    /// The probe decision, end to end through the cache with a scripted
+    /// probe: help that names `--context-capacity` decides New, help with
+    /// `--kv-capacity` decides Legacy, and help naming neither is a refusal
+    /// that names the image. No pin here touches docker.
+    #[tokio::test]
+    async fn the_probe_reads_both_dialect_texts_and_refuses_neither() {
+        let probe = Arc::new(FakeProbe::default());
+        probe.set(
+            "new:img",
+            "sha256:aaa",
+            "usage: ninfer-serve --context-capacity SIZE",
+        );
+        probe.set(
+            "old:img",
+            "sha256:bbb",
+            "usage: ninfer-serve --kv-capacity N",
+        );
+        probe.set("odd:img", "sha256:ccc", "usage: ninfer-serve [options]");
+        let cache = NinferDialectCache::with_fake_probe(Arc::clone(&probe));
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "new:img", "ninfer-serve")
+                .await
+                .expect("new dialect"),
+            CapacityDialect::New
+        );
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "old:img", "ninfer-serve")
+                .await
+                .expect("legacy dialect"),
+            CapacityDialect::Legacy
+        );
+        let err = cache
+            .ensure("Ubuntu", "ops", "odd:img", "ninfer-serve")
+            .await
+            .expect_err("neither flag is a refusal, never a guess");
+        assert!(err.contains("odd:img"), "{err}");
+        assert!(err.contains("neither"), "{err}");
+    }
+
+    /// The classifier reads a server's help text directly: `--context-capacity`
+    /// answers New even when the same text also names the old `--kv-capacity`
+    /// (a newer help that keeps a deprecation note — the case its doc comment
+    /// names), `--kv-capacity` alone answers Legacy, `--context-capacity` alone
+    /// answers New, and text naming neither answers `None` (the caller's
+    /// refusal). Falsifier: reorder the checks so the legacy name wins first and
+    /// the deprecation-note help decides Legacy, launching a new image on a flag
+    /// it removed.
+    #[test]
+    fn classify_capacity_help_answers_new_first_and_none_for_neither() {
+        // Deprecation-note case: both spellings present must decide New.
+        let both = "usage: ninfer-serve [OPTIONS]\n  \
+                    --context-capacity <SIZE>  size the context pool\n  \
+                    --kv-capacity <N>          deprecated, use --context-capacity\n";
+        assert_eq!(
+            classify_capacity_help(both),
+            Some(CapacityDialect::New),
+            "a newer help that names both (deprecation note) is the new dialect"
+        );
+        assert_eq!(
+            classify_capacity_help("usage: ninfer-serve --context-capacity SIZE"),
+            Some(CapacityDialect::New),
+            "new-only names New"
+        );
+        assert_eq!(
+            classify_capacity_help("usage: ninfer-serve --kv-capacity N"),
+            Some(CapacityDialect::Legacy),
+            "legacy-only names Legacy"
+        );
+        assert_eq!(
+            classify_capacity_help("usage: ninfer-serve [options]"),
+            None,
+            "neither name is a refusal, never a guessed dialect"
+        );
+    }
+
+    /// The serve command is part of the cache key, not just the image tag: two
+    /// rows that share one image tag under different `ninfer_serve_cmd` values
+    /// keep independent verdicts, and neither load gets a spurious "not probed"
+    /// miss because the other row overwrote the table. Falsifier: key by tag
+    /// alone and the second serve command's probe overwrites the first row's
+    /// verdict, so a later load of the first row mis-sizes its KV pool or
+    /// refuses as unprobed.
+    #[tokio::test]
+    async fn two_serve_commands_under_one_image_keep_their_own_verdict() {
+        let probe = Arc::new(FakeProbe::default());
+        // One image ID, two serve commands that speak different dialects.
+        probe.set("ninfer:local", "sha256:aaa", "--context-capacity SIZE");
+        let cache = NinferDialectCache::with_fake_probe(Arc::clone(&probe));
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve")
+                .await
+                .expect("first serve command"),
+            CapacityDialect::New
+        );
+        probe.set("ninfer:local", "sha256:aaa", "--kv-capacity N");
+        // A different serve command under the same tag+ID probes on its own and
+        // must not inherit or clobber the first verdict.
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve-legacy")
+                .await
+                .expect("second serve command probes independently"),
+            CapacityDialect::Legacy
+        );
+        // The first coordinate keeps its own verdict; the second row's probe did
+        // not push it out of the table.
+        assert_eq!(
+            cache.lookup("ninfer:local", "ninfer-serve"),
+            Some(CapacityDialect::New),
+            "the first serve command's verdict survives the second row's probe"
+        );
+        assert_eq!(
+            cache.lookup("ninfer:local", "ninfer-serve-legacy"),
+            Some(CapacityDialect::Legacy),
+            "the second serve command has its own verdict"
+        );
+    }
+
+    /// The cache key is the image ID, not the tag: the ID is re-inspected on
+    /// every ensure, a stable ID never re-runs `--help` (even under another
+    /// tag), a rebuilt tag re-probes, and a changed serve command re-probes
+    /// under the same ID. Falsifier: key by tag and a rebuilt image keeps
+    /// the stale dialect; skip the re-inspect and the rebuild is invisible.
+    #[tokio::test]
+    async fn the_cache_probes_once_per_image_id_and_reprobes_only_on_change() {
+        let probe = Arc::new(FakeProbe::default());
+        probe.set("ninfer:local", "sha256:aaa", "--context-capacity SIZE");
+        let cache = NinferDialectCache::with_fake_probe(Arc::clone(&probe));
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve")
+                .await
+                .expect("first probe"),
+            CapacityDialect::New
+        );
+        assert_eq!(probe.counts(), (1, 1), "first load inspects and probes");
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve")
+                .await
+                .expect("cached"),
+            CapacityDialect::New
+        );
+        assert_eq!(
+            probe.counts(),
+            (2, 1),
+            "a stable ID is re-inspected but never re-probed"
+        );
+        probe.set("other:tag", "sha256:aaa", "--help nobody reads me");
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "other:tag", "ninfer-serve")
+                .await
+                .expect("shared id verdict"),
+            CapacityDialect::New
+        );
+        assert_eq!(
+            probe.counts(),
+            (3, 1),
+            "the same image ID under a new tag reuses the verdict"
+        );
+        probe.set("ninfer:local", "sha256:bbb", "--kv-capacity N");
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve")
+                .await
+                .expect("rebuild re-probes"),
+            CapacityDialect::Legacy,
+            "a rebuilt tag (new ID) must re-probe, not keep the stale dialect"
+        );
+        assert_eq!(probe.counts().1, 2, "the rebuild ran a new help probe");
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "ninfer:local", "ninfer-serve-next")
+                .await
+                .expect("serve_cmd change re-probes"),
+            CapacityDialect::Legacy
+        );
+        assert_eq!(probe.counts().1, 3, "a changed serve command re-probes");
+    }
+
+    /// The fixed dialect answers without touching any probe: the seam that
+    /// keeps every standalone adapter and every test state docker-free.
+    /// Falsifier: probe on the fixed path and a served cardless test starts
+    /// a container.
+    #[tokio::test]
+    async fn a_fixed_cache_answers_without_probing() {
+        let cache = NinferDialectCache::fixed(CapacityDialect::Legacy);
+        assert_eq!(
+            cache
+                .ensure("Ubuntu", "ops", "whatever:img", "ninfer-serve")
+                .await
+                .expect("fixed answers"),
+            CapacityDialect::Legacy
+        );
+        assert_eq!(
+            cache.lookup("whatever:img", "ninfer-serve"),
+            Some(CapacityDialect::Legacy)
         );
     }
 
