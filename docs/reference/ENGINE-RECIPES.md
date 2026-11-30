@@ -213,7 +213,7 @@ xolotl_gpu: 0
 xolotl_reasoning_budget: 32768
 category: WORK
 cost: greedy
-launch_only_with_at_least_vram_free: whole
+launch_only_with_at_least_vram_free: 67
 load_timeout: 900
 ```
 
@@ -224,6 +224,19 @@ with `:`, on Windows with `;`. A DSpark sidecar named in
 `xolotl_env` must exist on disk, or the scan refuses the row by path. A
 harness load and a manual instance on the operator's own port never coexist:
 stop the manual serve before loading the row.
+
+Set the launch floor by host (operator ruling 2026-11-08). On a GUI host, use
+a numeric floor. Set it to the measured footprint plus a margin. The 256K row
+passed at 66 GiB on the test card. Use 67 GiB there. `whole` is the posture
+for a dedicated card. It allows foreign residency only up to `vram_reserve_gb`.
+A desktop that holds more than that reserve refuses the load forever.
+
+The engine also gates host RAM. It refuses a spawn when the arena plus 3 GiB
+exceeds `MemAvailable`. A 56 GiB arena needs about 59 GiB free. `--arena-adapt`
+or a lower arena clears that refusal. A lowered arena can put zero experts in
+VRAM. The first token took about 247 s in that run. The harness adds no
+host-RAM gate. The engine refusal stays the gate. See
+[MODELS.md](MODELS.md#xolotl-engines) for the full Xolotl rules.
 
 ## NInfer (ninfer)
 

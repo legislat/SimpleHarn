@@ -610,12 +610,28 @@ means no DSpark. The env allow-list is uppercase `STRATA_*` names plus the
 single curated `GGML_NO_BACKTRACE`; `--host` and `--port` in `xolotl_args` are
 refused as harness-forced argv.
 
-The memory posture is a whole-card greedy resident (ruling 3b):
-`cost: greedy` with `launch_only_with_at_least_vram_free: whole`. The load
-starts only when the rest of the card is free; the harness evicts nothing for
-it, and a request for the row's own slot replaces that occupant. The row
-carries the `expert_offload` cell: before the spawn the harness drains large
-CPU residents as it does for strata, basalt, and maya. Hybrid VRAM+RAM
+The memory posture is a greedy resident that fills the card (ruling 3b):
+`cost: greedy` with a mandatory launch floor in
+`launch_only_with_at_least_vram_free`. The harness evicts nothing for this
+load. A request for the row's own slot replaces that occupant. Select the
+floor form by host (operator ruling 2026-11-08):
+
+- On a GUI host, use a numeric floor. Set it to the measured footprint plus a
+  margin. The 256K row passed at 66 GiB on the test card. Use 67 GiB there.
+  `whole` allows foreign residency only up to `vram_reserve_gb`. A desktop
+  that holds more than that reserve refuses the load forever.
+- On a dedicated card, use `whole`. The load then starts only when the rest
+  of the card is free.
+
+The engine also gates host RAM. It refuses a spawn when the arena plus 3 GiB
+exceeds `MemAvailable`. A 56 GiB arena needs about 59 GiB free host RAM.
+`--arena-adapt` or a lower arena clears that refusal. A lowered arena can
+then put zero experts in VRAM. The first token took about 247 s in that run.
+The harness adds no host-RAM gate. The engine refusal stays the gate. The
+shipped template `examples/engine-xolotl.yaml` sets neither arena flag.
+
+The row carries the `expert_offload` cell: before the spawn the harness drains
+large CPU residents as it does for strata, basalt, and maya. Hybrid VRAM+RAM
 booking is deferred (the seam is recorded in `DECISIONS.md`); no host-RAM
 figure books the card today. One 256K row only (`--ctx 262144` with
 `--kv-q8`): the 32K serve and the manual instance on the operator's own port
@@ -634,7 +650,7 @@ engine: xolotl
 category: WORK
 serve_model: <served-id>
 cost: greedy
-launch_only_with_at_least_vram_free: whole
+launch_only_with_at_least_vram_free: 67
 load_timeout: 900
 xolotl_python: <xolotl-dir>\.venv\Scripts\python.exe
 xolotl_launcher: <tools-dir>\serve_ds41.py
