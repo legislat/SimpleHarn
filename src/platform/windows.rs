@@ -572,3 +572,77 @@ mod tests {
         );
     }
 }
+
+/// The console control handler for Ctrl+C and Ctrl+Break.
+///
+/// Windows calls this on a new thread after the console event. Returning
+/// `TRUE` suppresses the OS default termination, so the harness unwinds
+/// through the same shutdown watch the tray Exit uses and the watchdog bounds
+/// a stuck exit. Ctrl+Close still takes the OS default: the OS gives a short
+/// grace no cooperative path can meet, and the kill-on-close job reaps the
+/// engines either way.
+///
+/// Safety: the handler runs on an arbitrary OS thread and only calls
+/// `watch::Sender::send`, which is lock-free and never blocks; the static
+/// sender is initialized before `SetConsoleCtrlHandler` registers this
+/// function.
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> windows::core::BOOL {
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    match ctrl_type {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            if let Some(sender) = CTRL_SENDER.get() {
+                let _ = sender.send(true);
+            }
+            windows::core::BOOL(1)
+        }
+        _ => windows::core::BOOL(0),
+    }
+}
+
+static CTRL_SENDER: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::OnceLock::new();
+
+/// Installs the console control handler and stores the shutdown sender it
+/// wakes. Returns false when the OS refuses the registration (no console, or
+/// an unsupported host), in which case the caller logs a warning and the
+/// platform default stays.
+#[must_use]
+pub fn install_console_ctrl_handler(sender: tokio::sync::watch::Sender<bool>) -> bool {
+    if CTRL_SENDER.set(sender).is_err() {
+        return false;
+    }
+    // Safety: the handler is a valid `PHANDLER_ROUTINE`; the static sender is
+    // set before this call, and the call only registers the function.
+    unsafe {
+        windows::Win32::System::Console::SetConsoleCtrlHandler(Some(console_ctrl_handler), true)
+            .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod console_ctrl_tests {
+    use super::*;
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+
+    /// Falsifier: without the handler the OS default terminates the process
+    /// and the shutdown watch never flips. This calls the handler directly,
+    /// which is the cardless half; the real console event leg is manual.
+    #[test]
+    fn ctrl_c_and_break_request_the_shutdown_watch() {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        assert!(
+            install_console_ctrl_handler(sender),
+            "the handler installs once"
+        );
+        // Safety: the test calls the registered handler with the console
+        // event codes; it only sends on the watch.
+        let answer = unsafe { console_ctrl_handler(CTRL_C_EVENT) };
+        assert!(answer.as_bool(), "Ctrl+C is handled");
+        assert!(*receiver.borrow(), "the shutdown watch is requested");
+        let answer = unsafe { console_ctrl_handler(CTRL_BREAK_EVENT) };
+        assert!(answer.as_bool(), "Ctrl+Break is handled");
+        assert!(*receiver.borrow());
+        let answer = unsafe { console_ctrl_handler(2) };
+        assert!(!answer.as_bool(), "Ctrl+Close stays with the OS");
+    }
+}

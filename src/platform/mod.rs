@@ -174,6 +174,17 @@ pub fn host_boot_id() -> Option<String> {
     None
 }
 
+/// Installs the Windows console Ctrl+C/Ctrl+Break handler and stores the
+/// shutdown sender it wakes. The handler returns `TRUE`, so the OS default
+/// termination is suppressed and the existing shutdown watch performs the
+/// cooperative stop. A failure returns false; the caller warns and keeps the
+/// platform default.
+#[cfg(windows)]
+#[must_use]
+pub fn install_console_ctrl_handler(sender: tokio::sync::watch::Sender<bool>) -> bool {
+    windows::install_console_ctrl_handler(sender)
+}
+
 /// The host boot id (see the [`crate::custody::boot_id_matches`] rule).
 #[cfg(unix)]
 #[must_use]

@@ -487,6 +487,20 @@ async fn main() -> ExitCode {
     // One shutdown channel for every exit path: Ctrl+C and the tray's Exit item
     // (v3.3 §20 lesson: a single Notify can only wake one waiter).
     let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+    // A console Ctrl+C is the natural stop in a source run. The OS default
+    // handler terminates the process before the cooperative path logs or
+    // unwinds; this handler returns TRUE and requests the same shutdown watch
+    // the tray Exit uses (FINDINGS-OPEN CTRLC-WINDOWS). A failed install is a
+    // warning only: the platform default stays.
+    #[cfg(windows)]
+    {
+        if !simpleharn::platform::install_console_ctrl_handler(shutdown.clone()) {
+            tracing::warn!(
+                "the Windows console Ctrl+C handler could not be installed; \
+                 Ctrl+C will take the OS default hard stop"
+            );
+        }
+    }
     #[cfg(feature = "tray")]
     if config.tray_enabled {
         let control_url = format!("http://{}/", state.control_addr);

@@ -20,6 +20,11 @@ default stop signal is SIGTERM. The single-instance lock lives at
 `/dev/shm/simpleharn-<uid>.lock`, or at `/tmp/simpleharn-<uid>.lock` on a host
 without a `/dev/shm` directory.
 
+On Windows, a console Ctrl+C or Ctrl+Break requests the same clean shutdown as
+the tray Exit: the harness logs `shutdown requested`, closes the listeners, and
+kills its engine group. Closing the console window still takes the OS default;
+the kill-on-close job reaps the engines either way.
+
 ## Autostart
 
 Manual launch: double-click `SimpleHarn.vbs` beside the exe to start the harness
