@@ -7,6 +7,7 @@
 
 pub(crate) mod basalt;
 pub(crate) mod fit;
+pub(crate) mod foreign;
 pub mod llama;
 pub mod maya;
 pub mod mock;
@@ -605,10 +606,13 @@ pub trait EngineRuntime: Send + Sync {
 /// maya + xolotl + ninfer always, the test-facing `mock` adapter only on the
 /// config's explicit
 /// `allow_mock_engine` grant (its argv is the bare name `mock-engine`, which
-/// `CreateProcessW` resolves through the harness's own directories). A stray
+/// `CreateProcessW` resolves through the harness's own directories), and the
+/// operator-vouched `foreign` adapter only on the config's explicit
+/// `allow_foreign_engine` grant. A stray
 /// `engine: mock` yaml without the grant therefore meets an adapter-lookup
 /// refusal at preflight — before Quiesce (`79f6256`), with victims and the
-/// resident model untouched. Lives here, not in `main`, so the gate has a test.
+/// resident model untouched; `engine: foreign` rides the same door. Lives
+/// here, not in `main`, so the gate has a test.
 ///
 /// Infallible: every adapter is constructed from already-validated config values,
 /// and no registry check can reject one today. When the `EnginePolicy`
@@ -646,6 +650,13 @@ pub fn default_adapters_with_dialects(
             "mock engine adapter enabled by allow_mock_engine — not for production machines"
         );
         adapters.insert("mock".to_string(), Arc::new(mock::MockAdapter));
+    }
+    if config.allow_foreign_engine {
+        tracing::warn!(
+            "foreign engine adapter enabled by allow_foreign_engine — the operator vouches \
+             for every `engine: foreign` row on this machine"
+        );
+        adapters.insert("foreign".to_string(), Arc::new(foreign::ForeignAdapter));
     }
     adapters.insert(
         "llama".to_string(),
@@ -996,7 +1007,7 @@ mod tests {
         assert_eq!(
             ids,
             ["basalt", "llama", "maya", "ninfer", "strata", "xolotl"],
-            "default boot has no mock"
+            "default boot has no mock and no foreign"
         );
         config.allow_mock_engine = true;
         let ids: Vec<String> = default_adapters(&config).into_keys().collect();
@@ -1004,6 +1015,26 @@ mod tests {
             ids,
             ["basalt", "llama", "maya", "mock", "ninfer", "strata", "xolotl"],
             "the grant adds mock"
+        );
+    }
+
+    /// The foreign adapter is the operator's vouch, not a default: only the
+    /// `allow_foreign_engine` grant puts it in the boot map, so an ungranted
+    /// `engine: foreign` row can only die at the preflight lookup refusal.
+    #[test]
+    fn boot_adapters_exclude_foreign_unless_the_config_grants_it() {
+        let mut config = crate::config::AppConfig::default();
+        let ids: Vec<String> = default_adapters(&config).into_keys().collect();
+        assert!(
+            !ids.contains(&"foreign".to_string()),
+            "default boot has no foreign adapter: {ids:?}"
+        );
+        config.allow_foreign_engine = true;
+        let ids: Vec<String> = default_adapters(&config).into_keys().collect();
+        assert_eq!(
+            ids,
+            ["basalt", "foreign", "llama", "maya", "ninfer", "strata", "xolotl"],
+            "the grant adds foreign and nothing else"
         );
     }
 }

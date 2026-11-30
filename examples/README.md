@@ -16,7 +16,7 @@ into the `ModelConf` folder beside the exe, then edit it.
 Three groups:
 
 - `engine-*.yaml` - one row per engine (`llama`, `strata`, `basalt`,
-  `maya`, `xolotl`, `ninfer`). Each row carries every key that engine requires.
+  `maya`, `xolotl`, `ninfer`, `foreign`). Each row carries every key that engine requires.
 - `tab-*.yaml` - one row per category (`WORK`, `RP`, `AUX`, `EMB`), with
   the eviction rule of that category in the header comment.
 - Starter rows: `minimal-llama.yaml` (the smallest working row),
@@ -43,6 +43,7 @@ Required keys per engine (schema: `docs/reference/MODELS.md`):
 | `maya` | `maya_python`, `maya_cwd`, `maya_config`, `serve_model`, `load_timeout` (300 s or more) |
 | `xolotl` | `xolotl_python`, `xolotl_launcher`, `xolotl_cwd`, `xolotl_exe`, `xolotl_tokenizer`, `xolotl_args` |
 | `ninfer` | `ninfer_image`, `ninfer_container`, `ninfer_model_name`, `ninfer_artifact`, `ninfer_model_roots` |
+| `foreign` | `foreign_exe`, `foreign_args` (the line must carry `{host}` and `{port}`; the config must set `allow_foreign_engine: true`) |
 
 An unknown key warns but never drops a row; an engine key the row's
 engine never reads reports an inert-key hint. After you edit files,

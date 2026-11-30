@@ -107,6 +107,15 @@ the checked-in manifest the gate reads.
 | `model_management` | forced | Always false; the harness is the single writer |
 | `--mcp-config`, `--script`, `--parent-pipe`, `--open` | forced | Tool execution, lifecycle pipe, script, and browser are refused |
 
+## foreign
+
+| Key/flag | Support | Row key or forced reason |
+|---|---|---|
+| `exe`, `cwd`, `args`, `key`, `key_file`, `model`, `model_dir`, `readiness path`, `readiness status`, `readiness flag` | typed | `foreign_*:` row keys |
+| `all engine CLI options` | passthrough | `foreign_args:` (closed placeholder set; reserved harness flags refused by name) |
+| `host`, `port`, `api-key`, `model`, `model-id` | forced | Bind and port ride the `{host}`/`{port}` placeholders; key and weights ride the owning row keys |
+| stop hook, container runtime | forced | Later-slice keys; the first slice refuses a row that declares them, naming the key |
+
 ## Fork note
 
 `strata` covers two different forks, not one drifting schema:

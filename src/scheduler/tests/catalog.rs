@@ -537,6 +537,67 @@ async fn an_unavailable_engine_is_dropped_and_named() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn a_foreign_row_without_the_config_grant_is_dropped_and_named() {
+    // The off-by-default posture pinned end to end: a row the scan accepts
+    // (a real executable, a valid line) still dies at apply time when the
+    // boot adapter map was built without the grant, exactly like an unknown
+    // engine — the product never launches a foreign process it was not told
+    // to. Falsifier: registering `foreign` unconditionally drops this pin.
+    let dir = crate::testutil::temp_dir("foreigngrant");
+    std::fs::write(dir.join("engine.exe"), b"e").expect("engine fixture");
+    let exe = dir.join("engine.exe").to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        dir.join("alien.yaml"),
+        format!(
+            "engine: foreign\ncategory: work\nvram_gb: 2\nforeign_exe: \"{exe}\"\nforeign_args: \"--bind, {{host}}, --lp, {{port}}\"\n"
+        ),
+    )
+    .expect("seed alien");
+    seed_one_model(&dir, "resident");
+    let mut adapters = crate::engine::default_adapters(&crate::config::AppConfig::default());
+    adapters.insert(
+        "mock".to_string(),
+        Arc::new(MockAdapter) as Arc<dyn EngineAdapter>,
+    );
+    let handle = Scheduler::start(
+        crate::config::AppConfig::default(),
+        dir.clone(),
+        adapters,
+        Arc::new(NeverRuntime) as Arc<dyn crate::engine::EngineRuntime>,
+        Arc::new(LedgerOnlyWitness) as Arc<dyn crate::budget::VramWitness>,
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let catalog = loop {
+        let catalog = handle.catalog().await.expect("actor alive");
+        let reported = catalog
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::model::scan::ScanKind::EngineUnavailable);
+        let settled = catalog.models.iter().any(|entry| entry.name == "resident");
+        assert!(
+            Instant::now() < deadline,
+            "scan never reported: {catalog:?}"
+        );
+        if reported && settled {
+            break catalog;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(
+        !catalog.models.iter().any(|entry| entry.name == "alien"),
+        "an ungranted foreign row must be dropped from the catalog"
+    );
+    let error = catalog
+        .errors
+        .iter()
+        .find(|e| e.kind == crate::model::scan::ScanKind::EngineUnavailable)
+        .expect("the drop must be reported");
+    assert_eq!(error.file, "alien.yaml");
+    assert!(error.reason.contains("foreign"), "{}", error.reason);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The fingerprint-change predicate table, including the
 /// unreadable-stat windows the actor path cannot race into existence
 /// deterministically (the scan that publishes the bytes rides the same read

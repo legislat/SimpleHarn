@@ -23,7 +23,7 @@ model, and API reference tables live in `docs/reference/`.
 - SimpleHarn is a local LLM harness: one Rust crate (`simpleharn`,
   `Cargo.toml`), one process, one NVIDIA GPU, several local LLM inference
   engines (`llama`, `strata`, `basalt`, `maya`, `xolotl`, `ninfer`, plus a
-  test-only `mock`). It runs on Windows (tray, an optional feature) and Linux
+  test-only `mock` and an opt-in `foreign`). It runs on Windows (tray, an optional feature) and Linux
   (headless).
 - It owns engine processes as its children, swaps models between four
   category listeners through one single-writer scheduler, and admits loads
@@ -226,7 +226,7 @@ One harness process, one tokio runtime, plus OS-level children:
   builds the map. `LaunchSpec` must be constructible from data alone.
 - Policy table (`src/engine/policy.rs`, `EnginePolicy::all`): the compiled-in
   single-source table behind L1/L2/L3 - one row per engine, `forced_fields`,
-  forbidden words, and word contracts. One mechanism, seven instances.
+  forbidden words, and word contracts. One mechanism, eight instances.
 - `llama` (`src/engine/llama.rs`): native `llama-server` (`llama-server.exe`
   on Windows) per GGUF. The
   flag map is data, parity-tested against the operator's start script. The
@@ -307,6 +307,15 @@ One harness process, one tokio runtime, plus OS-level children:
 - `mock` (`src/engine/mock.rs`): test-facing adapter. Production boot
   registers it only when config `allow_mock_engine` is true; integration
   tests build their own adapter maps.
+- `foreign` (`src/engine/foreign.rs`): a row names an engine program the
+  harness does not know. Boot registers the adapter only when config
+  `allow_foreign_engine` is true, and warns when it does. The launch renders
+  argv with no shell from `foreign_args` and the closed placeholder set
+  (`{host}` is always loopback, `{port}` the harness slot; both mandatory);
+  harness-owned flags refuse by exact name and by strict abbreviation. The key
+  file is validated by shape and never read. Readiness is a typed HTTP probe.
+  Stop hook and container keys are refused naming a later slice; `exact` cost
+  is refused (the adapter measures nothing).
 - Custody: `src/custody.rs` (`CustodyLedger`) records what the harness
   launched for custodied engines (strata) and reconciles by pid identity at
   boot; engine-side custody is untrusted. Basalt rides the host tree guard and

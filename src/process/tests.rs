@@ -637,6 +637,182 @@ async fn a_fake_python_basalt_launch_serves_the_verified_id_end_to_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Minimal foreign engine stand-in: a loopback HTTP server on the
+/// `--bind`/`--lp` pair the harness substituted. Answers `/health` with
+/// `loaded: false` twice (the flag probe must wait), then `true`, and records
+/// its received argv for the spawn-path pin.
+const FAKE_FOREIGN_SERVER: &str = r#"import http.server
+import json
+import sys
+
+args = sys.argv[1:]
+with open("argv.json", "w", encoding="utf-8") as fh:
+    json.dump(args, fh)
+
+state = {"n": 0}
+
+def value(name):
+    return args[args.index(name) + 1] if name in args else None
+
+host = value("--bind")
+port = int(value("--lp"))
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/health":
+            self.send_response(404)
+            self.end_headers()
+            return
+        state["n"] += 1
+        body = json.dumps({"loaded": state["n"] >= 3}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *ignored):
+        pass
+
+http.server.ThreadingHTTPServer((host, port), Handler).serve_forever()
+"#;
+
+/// The process-mode end-to-end pin for the foreign adapter, cardless: a real
+/// python stand-in launched through `ProcessRuntime` from a `ForeignAdapter`
+/// spec (`python` IS `foreign_exe`, so the row is honest about what boots).
+/// Pins the doctrine legs the row makes real: the substituted argv reaches
+/// the child with no shell and no leftover placeholder, the loopback bind
+/// rides the forced host, the `HttpFlag` probe holds at `NotYet` then
+/// releases, and the kill proves its own release.
+#[tokio::test]
+async fn a_fake_python_foreign_launch_serves_health_end_to_end() {
+    let Some(python) = find_python() else {
+        eprintln!("skip: no python on PATH to run the foreign stand-in");
+        return;
+    };
+    let dir = crate::testutil::temp_dir("foreign-py");
+    std::fs::write(dir.join("server.py"), FAKE_FOREIGN_SERVER).expect("server");
+    let raw = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let model = crate::model::ModelEntry {
+        name: "foreign-fake".to_string(),
+        engine: "foreign".to_string(),
+        category: crate::config::CategoryId::Work,
+        vram_gb: Some(2.0),
+        ram_gb: None,
+        gguf_size_gb: None,
+        cost: crate::model::CostClass::Fixed,
+        vram_gate: crate::model::VramGate::default(),
+        load_timeout_s: None,
+        min_turn_s: None,
+        measured_gb: None,
+        measured_min_gb: None,
+        measured_offload: None,
+        measured_attribution: None,
+        measured_profile: None,
+        measured_ram_gb: None,
+        measured_ram_min_gb: None,
+        fit_gb: None,
+        model_ref: None,
+        serve_model: None,
+        file: None,
+        raw: raw(&[
+            ("foreign_exe", python.to_str().expect("utf-8")),
+            ("foreign_cwd", dir.to_str().expect("utf-8")),
+            ("foreign_args", "server.py, --bind, {host}, --lp, {port}"),
+            ("foreign_readiness_flag", "loaded"),
+        ]),
+    };
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+        listener.local_addr().expect("addr").port()
+    };
+    let spec =
+        crate::engine::EngineAdapter::spec(&crate::engine::foreign::ForeignAdapter, &model, port)
+            .expect("fixture spec");
+    assert_eq!(
+        spec.argv
+            .iter()
+            .position(|arg| arg == "--lp")
+            .and_then(|at| spec.argv.get(at + 1))
+            .expect("the render carries the slot port"),
+        &port.to_string()
+    );
+    let runtime = ProcessRuntime::new();
+    let tk = SpawnTicket {
+        generation: 1,
+        kind: ResourceKind::ChildProcess,
+        pid: 0,
+        port,
+    };
+    let spawned = runtime.spawn(&spec, tk.clone()).await.expect("start");
+    assert_eq!(spawned.port, port);
+    let argv_path = dir.join("argv.json");
+    let mut argv: Option<Vec<String>> = None;
+    for _ in 0..50 {
+        if let Ok(text) = std::fs::read_to_string(&argv_path) {
+            if let Ok(parsed) = serde_json::from_str(&text) {
+                argv = Some(parsed);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let child_argv = argv.expect("the child recorded its argv");
+    // `python server.py …`: the interpreter drops the script name from the
+    // child's own argv view, so the record is the render from `server.py` on.
+    assert_eq!(
+        child_argv,
+        &spec.argv[2..],
+        "the child got the render verbatim"
+    );
+    assert_eq!(child_argv[0], "--bind");
+    assert_eq!(child_argv[1], "127.0.0.1", "the bind stays loopback");
+    assert!(
+        !child_argv.iter().any(|word| word.contains('{')),
+        "no placeholder may survive the render: {child_argv:?}"
+    );
+    let mut saw_not_yet = false;
+    let mut ready = false;
+    for _ in 0..100 {
+        match runtime.probe(port, &spec.readiness).await {
+            Probe::Ready => {
+                ready = true;
+                break;
+            }
+            Probe::NotYet { .. } => {
+                saw_not_yet = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Probe::Failed { reason } => panic!("terminal probe failure: {reason}"),
+        }
+    }
+    assert!(ready, "the chain reached Ready inside the window");
+    assert!(
+        saw_not_yet,
+        "`loaded: false` must have held the chain at NotYet"
+    );
+    runtime.kill(&tk).await.expect("kill our child");
+    let mut released = false;
+    for _ in 0..100 {
+        if runtime
+            .release_confirmed(&tk)
+            .await
+            .expect("release evidence is checkable")
+        {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(released, "death of the child is provable");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The keep-N prune matches the slug LITERALLY:
 /// `valid_container_name` admits `.`, and raw interpolation made `har.a`'s
 /// prune hit `har-a-<hex>.sh` and `harxa-<hex>.sh` on the distro's findutils —

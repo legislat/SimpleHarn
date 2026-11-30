@@ -216,6 +216,18 @@ const CONSUMED_KEYS: &[&str] = &[
     "ninfer_key_file",
     "ninfer_serve_cmd",
     "ninfer_env",
+    "foreign_exe",
+    "foreign_args",
+    "foreign_cwd",
+    "foreign_model",
+    "foreign_model_dir",
+    "foreign_key",
+    "foreign_key_file",
+    "foreign_readiness_path",
+    "foreign_readiness_status",
+    "foreign_readiness_flag",
+    "foreign_stop",
+    "foreign_container",
     "external",
 ];
 
@@ -1200,6 +1212,41 @@ pub fn scan_dir(dir: &Path) -> Catalog {
                             }
                             crate::engine::xolotl::XolotlRowError::Missing { .. }
                             | crate::engine::xolotl::XolotlRowError::Bad { .. } => ScanKind::Other,
+                        };
+                        catalog.errors.push(ScanError {
+                            kind,
+                            file: file_name.clone(),
+                            reason: problem.into_engine_error().to_string(),
+                        });
+                        continue;
+                    }
+                }
+                // A foreign row passes through the adapter's single door
+                // (`foreign::validate_row`), so the scan refuses at rescan
+                // exactly what the adapter would refuse at spec time — a
+                // doomed launch can never evict a resident first. A named
+                // path the disk lacks travels the model-path door; a refused
+                // value or a first-slice refusal is a typed reject; a
+                // harness-owned word in `foreign_args` meets the policy
+                // surface (the row's `extra_words` contract already refuses
+                // it in `from_flat`, and this leg keeps the direct door
+                // consistent).
+                if entry.engine == "foreign" {
+                    if let Err(problem) = crate::engine::foreign::validate_row(&entry) {
+                        let kind = match &problem {
+                            crate::engine::foreign::ForeignRowError::MissingPath { .. } => {
+                                ScanKind::ModelPathMissing
+                            }
+                            crate::engine::foreign::ForeignRowError::Bad { key, .. } => {
+                                if key == "foreign_args" {
+                                    ScanKind::PolicyRefused
+                                } else {
+                                    ScanKind::Other
+                                }
+                            }
+                            crate::engine::foreign::ForeignRowError::Missing { .. } => {
+                                ScanKind::Other
+                            }
                         };
                         catalog.errors.push(ScanError {
                             kind,

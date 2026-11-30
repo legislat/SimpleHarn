@@ -14,7 +14,7 @@
 
 import { readFileSync } from "node:fs";
 
-const ENGINES = ["llama", "ninfer", "strata", "xolotl", "basalt", "maya"];
+const ENGINES = ["llama", "ninfer", "strata", "xolotl", "basalt", "maya", "foreign"];
 const SUPPORT = new Set(["typed", "passthrough", "forced"]);
 const DOC = "docs/reference/ENGINE_KNOBS.md";
 

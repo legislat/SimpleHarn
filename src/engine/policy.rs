@@ -3,7 +3,7 @@
 //! Doctrine: *"external engines obey only harness-owned configuration"*. This is
 //! the single-source, compiled-in data table behind the L1/L2/L3 layering — one
 //! row per engine (`mock`, `llama`, `strata`, `basalt`, `maya`, `xolotl`,
-//! `ninfer`), "one mechanism, seven instances". Built as L3's
+//! `ninfer`, `foreign`), "one mechanism, eight instances". Built as L3's
 //! **render+scrub contract**, not a validator: the
 //! row says what the harness always writes (`forced_fields`) and what may never
 //! be admitted from L1 (`forbidden_words`); the per-engine renderers read the
@@ -583,6 +583,63 @@ pub(crate) fn basalt_server_arg_owner(flag: &str) -> Option<&'static str> {
         .map(|(_, owner)| *owner)
 }
 
+/// The flags a `foreign_args` line may never contribute: the decisions the
+/// harness owns on every engine — the bind, the slot port, the key, and the
+/// weight and served-id selection. A foreign engine's parser is unknown to
+/// the harness and the shipped families speak argparse, which resolves unique
+/// prefixes, so the match is exact name OR strict abbreviation (the ninfer
+/// rule): a prefix alias to a harness-owned word is that word to the parser.
+/// A token that merely *extends* a reserved name (`--host-cache-mib`) is a
+/// different engine knob and passes.
+pub(crate) const FOREIGN_FORBIDDEN_ARGS: &[&str] =
+    &["--host", "--port", "--api-key", "--model", "--model-id"];
+
+/// Which harness mechanism owns each flag a refused `foreign_args` word
+/// names: one entry per [`FOREIGN_FORBIDDEN_ARGS`] member (the table test
+/// fails on drift); an abbreviation match resolves through the same table.
+pub(crate) const FOREIGN_ARG_OWNERS: &[(&str, &str)] = &[
+    (
+        "--host",
+        "the `{host}` placeholder carries the forced loopback bind",
+    ),
+    (
+        "--port",
+        "the `{port}` placeholder carries the slot port from category config",
+    ),
+    (
+        "--api-key",
+        "the `{key-file}` placeholder carries a key under the harness key directory",
+    ),
+    (
+        "--model",
+        "`foreign_model` with `{model}` names the weights",
+    ),
+    (
+        "--model-id",
+        "the harness served-id decision names the served model, and the foreign \
+         adapter renders no id line in this slice",
+    ),
+];
+
+/// The denylist match a `foreign_args` option name fails: exact equality or a
+/// strict abbreviation of a harness-owned flag. `None` = not harness-owned.
+#[must_use]
+pub(crate) fn forbidden_foreign_flag(name: &str) -> Option<&'static str> {
+    FOREIGN_FORBIDDEN_ARGS
+        .iter()
+        .copied()
+        .find(|flag| *flag == name || (name.len() < flag.len() && flag.starts_with(name)))
+}
+
+/// Where the decision behind a refused `foreign_args` flag actually lives.
+#[must_use]
+pub(crate) fn foreign_arg_owner(flag: &str) -> Option<&'static str> {
+    FOREIGN_ARG_OWNERS
+        .iter()
+        .find(|(name, _)| *name == flag)
+        .map(|(_, owner)| *owner)
+}
+
 /// The harness mechanism that owns each decision a refused `extra_args` word
 /// moves: the refusal names the yaml key or forced line that owns
 /// it, so the operator edits the live key instead of fighting the forbidden
@@ -962,6 +1019,24 @@ const NINFER_KNOBS: &[&str] = &[
     "ninfer_key_file",
     "ninfer_serve_cmd",
     "ninfer_env",
+];
+
+/// The foreign row's knob surface: the launch paths, the closed-placeholder
+/// argv, the key file, the typed readiness, and the two keys a later slice
+/// owns (a declaring row meets the named refusal at the validate door).
+const FOREIGN_KNOBS: &[&str] = &[
+    "foreign_exe",
+    "foreign_args",
+    "foreign_cwd",
+    "foreign_model",
+    "foreign_model_dir",
+    "foreign_key",
+    "foreign_key_file",
+    "foreign_readiness_path",
+    "foreign_readiness_status",
+    "foreign_readiness_flag",
+    "foreign_stop",
+    "foreign_container",
 ];
 
 /// Whether the row for `engine` reads yaml key `key` at all. An unknown engine
@@ -1524,6 +1599,33 @@ static XOLOTL_ROW: EnginePolicy = EnginePolicy {
     platforms: &[HostPlatform::Windows, HostPlatform::Linux],
 };
 
+static FOREIGN_ROW: EnginePolicy = EnginePolicy {
+    id: "foreign",
+    // No argv-level forced cells: the bind and the slot port ride the closed
+    // `{host}`/`{port}` placeholders, whose presence the validate door
+    // demands, because an arbitrary engine's flag spelling is unknown to the
+    // harness and a forced tail word would be a coin flip at its parser.
+    forced_fields: &[],
+    forbidden_words: FOREIGN_FORBIDDEN_ARGS,
+    allow_words: &[],
+    extra_words: Some(ExtraWordsContract {
+        yaml_key: "foreign_args",
+        check: super::foreign::check_foreign_args_value,
+    }),
+    knobs: FOREIGN_KNOBS,
+    path_markers: &[],
+    custody_exec_roots: &[],
+    custody_data_roots: &[],
+    serve_template: None,
+    // The adapter-registry grant lives in the harness config; the
+    // knob-parity test alarms if that key leaves this row.
+    config_knobs: &["allow_foreign_engine"],
+    supports_fit: false,
+    // The adapter reads no engine surface, so it claims no expert tier.
+    expert_offload: false,
+    platforms: &[HostPlatform::Windows, HostPlatform::Linux],
+};
+
 static POLICIES: &[&EnginePolicy] = &[
     &MOCK_ROW,
     &LLAMA_ROW,
@@ -1532,6 +1634,7 @@ static POLICIES: &[&EnginePolicy] = &[
     &MAYA_ROW,
     &XOLOTL_ROW,
     &NINFER_ROW,
+    &FOREIGN_ROW,
 ];
 
 /// Every row of the compiled-in table, in table order. The acceptance and
@@ -1818,6 +1921,9 @@ mod tests {
             "ninfer" => crate::engine::ninfer::NinferAdapter::new("Ubuntu", "ops")
                 .spec(entry, 18109)
                 .expect("ninfer renders"),
+            "foreign" => crate::engine::foreign::ForeignAdapter
+                .spec(entry, 18109)
+                .expect("foreign renders"),
             other => panic!("the table carries no render seam for `{other}`"),
         }
     }
@@ -1961,6 +2067,20 @@ mod tests {
                     ("ninfer_env", "CUDA_MODULE_LOADING=LAZY"),
                 ],
             ),
+            "foreign" => {
+                let dir = crate::testutil::temp_dir("policy-foreign");
+                std::fs::write(dir.join("engine.exe"), b"e").expect("engine fixture");
+                entry(
+                    "foreign",
+                    &[
+                        (
+                            "foreign_exe",
+                            dir.join("engine.exe").to_str().expect("utf-8"),
+                        ),
+                        ("foreign_args", "--bind, {host}, --lp, {port}"),
+                    ],
+                )
+            }
             other => panic!("the table carries no fixture for `{other}`"),
         }
     }
@@ -2086,6 +2206,42 @@ mod tests {
                             Err(error) => assert!(
                                 error.to_string().contains(word),
                                 "basalt refused `{word}` without naming it: {error}"
+                            ),
+                        }
+                    }
+                    "foreign" => {
+                        // Exact-name-or-abbreviation denylist: the hostile
+                        // word rides as `word=value` and the refusal is
+                        // demanded (the row's `extra_words` contract runs at
+                        // validate and at render), so absence-from-L3 is
+                        // proven by the refusal. The mandatory bind and port
+                        // ride plain words plus placeholders: the reserved
+                        // flag words themselves would be the refusal here.
+                        let dir = crate::testutil::temp_dir("policy-foreign-hostile");
+                        std::fs::write(dir.join("engine.exe"), b"e").expect("engine fixture");
+                        let hostile = entry(
+                            "foreign",
+                            &[
+                                (
+                                    "foreign_exe",
+                                    dir.join("engine.exe").to_str().expect("utf-8"),
+                                ),
+                                (
+                                    "foreign_args",
+                                    &format!("--bind, {{host}}, --lp, {{port}}, {word}=victim"),
+                                ),
+                            ],
+                        );
+                        let spec = crate::engine::foreign::ForeignAdapter.spec(&hostile, 18109);
+                        match spec {
+                            Ok(spec) => assert!(
+                                !spec.argv.iter().any(|t| t.starts_with(word)),
+                                "foreign L3 admitted forbidden `{word}`: {:?}",
+                                spec.argv
+                            ),
+                            Err(error) => assert!(
+                                error.to_string().contains(word.split('=').next().unwrap()),
+                                "foreign refused `{word}` without naming it: {error}"
                             ),
                         }
                     }
@@ -2382,13 +2538,14 @@ mod tests {
         );
     }
 
-    /// "One mechanism, seven instances": the table and the adapter registry
+    /// "One mechanism, eight instances": the table and the adapter registry
     /// must know the same engine ids — a new adapter without a row, or a row
     /// without an adapter, is exactly the fork this chunk exists to close.
     #[test]
     fn policy_rows_and_boot_adapters_cover_the_same_engines() {
         let config = crate::config::AppConfig {
             allow_mock_engine: true,
+            allow_foreign_engine: true,
             ..crate::config::AppConfig::default()
         };
         let adapters: BTreeMap<String, std::sync::Arc<dyn EngineAdapter>> =
@@ -2464,6 +2621,11 @@ mod tests {
             ("llama", "extra_args", "--api-key sekrit"),
             ("ninfer", "ninfer_serve_args", "--max-context 999"),
             ("basalt", "basalt_engine_args", "--host=0.0.0.0"),
+            (
+                "foreign",
+                "foreign_args",
+                "--bind, {host}, --lp, {port}, --api-key=sekrit",
+            ),
         ];
         for (id, key, hostile) in cases {
             let row = engine_policy(id).expect("row");
@@ -2507,6 +2669,12 @@ mod tests {
             assert!(
                 basalt_server_arg_owner(flag).is_some(),
                 "`basalt_engine_args` flag `{flag}` has no owner sentence"
+            );
+        }
+        for flag in FOREIGN_FORBIDDEN_ARGS {
+            assert!(
+                foreign_arg_owner(flag).is_some(),
+                "`foreign_args` flag `{flag}` has no owner sentence"
             );
         }
         // Abbreviations resolve through the denylist matcher to their full
@@ -2554,6 +2722,24 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             "the basalt owner table must carry exactly one entry per forbidden flag"
         );
+        let owners: BTreeSet<&str> = FOREIGN_ARG_OWNERS.iter().map(|(f, _)| *f).collect();
+        assert_eq!(
+            owners,
+            FOREIGN_FORBIDDEN_ARGS
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            "the foreign owner table must carry exactly one entry per forbidden flag"
+        );
+        // The foreign matcher keeps both documented directions: a strict
+        // abbreviation resolves, a longer engine option extending a reserved
+        // name does not (the documented-knob rule).
+        assert_eq!(forbidden_foreign_flag("--hos"), Some("--host"));
+        assert_eq!(forbidden_foreign_flag("--mod"), Some("--model"));
+        assert_eq!(forbidden_foreign_flag("--host-cache-mib"), None);
+        // An abbreviation resolves through the denylist to its full flag, so
+        // it inherits the owner sentence.
+        assert!(foreign_arg_owner("--host").is_some());
     }
 
     /// The recommended surface and the forbidden record cannot contradict

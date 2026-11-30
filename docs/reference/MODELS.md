@@ -24,6 +24,7 @@ engine-specific model keys.
 - [Xolotl engines](#xolotl-engines)
 - [Ninfer engines](#ninfer-engines)
   - [autostart.sh template](#autostartsh-template)
+- [Foreign engines](#foreign-engines)
 
 ## Model files: `ModelConf/*.yaml` and `*.yml`
 
@@ -78,7 +79,7 @@ in `ModelConf` beside the exe, then rescan or restart.
 |---|---|
 | `name` | Optional. The file stem is the model identity. A `name` that mismatches the stem is refused: rename the file or drop the key. |
 | `model` | GGUF path (or the engine's model URI). **Required for llama**. A basalt row requires an absolute `.basalt` pack path. |
-| `engine` | `llama` (default), `strata`, `basalt`, `maya`, `xolotl`, or `ninfer`. |
+| `engine` | `llama` (default), `strata`, `basalt`, `maya`, `xolotl`, `ninfer`, or `foreign`. |
 | `category` | `WORK`/`RP`/`AUX`/`EMB`. |
 | `vram_gb` | Declared admission cost in GiB. `fixed` falls back to `file size x 1.15 + 2`. `exact` refuses without it. |
 | `cost` | `fixed` (default): the declared size binds admission. `greedy`: the model offloads to RAM/SSD; the size never refuses, but a launch floor is mandatory. `exact`: an engine-computed number, required and binding. |
@@ -147,6 +148,18 @@ in `ModelConf` beside the exe, then rescan or restart.
 | `ninfer_profile` | Template mode: one of the built-in VRAM profiles `a` to `e` (default `b`). The table is the operator's own: `a` 262k ctx/524k kv/2 conc, `b` 262k/262k/1, `c` 131k/131k/1, `d` 16k/32k/2 nvfp4, `e` 64k/64k/1. Or use a custom lowercase name, resolved by a `ninfer_profile_<name> = ctx=... kv=... conc=... kv_dtype=...` line. `kv_dtype` is one of `fp8`/`nvfp4`/`fp16`/`bf16`/`int8`/`rk8v4`, and `kv` must cover `ctx`. The covers-context rule is the legacy rule: a row that declares `ninfer_context_capacity` sizes its pool through that key, so the rule skips the row and its `kv` figure stays legacy bookkeeping. The override line applies to custom names only. The built-in table wins for `a` to `e`, so the harness refuses a `ninfer_profile_b`-style line at launch rather than silently ignoring it. |
 | `ninfer_context_capacity` | The context pool for a probed-new image: a byte size (`512MiB`, `1.5G`, `512MB`, or a bare byte count) or the word `auto`, spelled exactly. **Required** on a row whose image was probed as the new dialect (`--context-capacity`), and **refused by name** on a row whose image was probed as the legacy fork (`--kv-capacity`). The launch renders `--max-context` from the profile and `--context-capacity` from this key, and never renders `--kv-capacity` for a new image. With `auto` the engine sizes the pool itself: the harness logs a warning, and the pool is not booked as the profile `kv` figure. See "Capacity-dialect probe". |
 | `ninfer_key` | A truthy value (`true`/`1`/`yes`/`on`) sends `key` as `$2`; in template mode the script `cat`s the `ninfer_key_file` into `--api-key`. Anything else sends `nokey`. |
+| `foreign_exe` | **Required for foreign**: the program the harness launches. It must be an absolute path to an existing file. The adapter runs it directly; no shell stands between the harness and the program. |
+| `foreign_cwd` | The working directory. It must be an absolute path to an existing directory (default: the parent directory of `foreign_exe`). |
+| `foreign_args` | **Required for foreign**: comma-separated argv tokens; each entry is exactly one word. The harness substitutes the closed placeholder set `{host}`, `{port}`, `{key-file}`, `{model}`, and `{model-dir}`, and refuses any other brace pair by name. The line must carry `{host}` and `{port}` at least once each: `{host}` is always `127.0.0.1`, and `{port}` is the port the harness assigned. The harness refuses `--host`, `--port`, `--api-key`, `--model`, and `--model-id` by exact name and by strict abbreviation, so the line can never move what the harness owns. |
+| `foreign_key` | A truthy value (`true`/`1`/`yes`/`on`) grants the key file. `{key-file}` appears in the line only with this key truthy. |
+| `foreign_key_file` | The absolute path the `{key-file}` placeholder carries. The file must be named `<word>.key` and sit directly under a `.simpleharn/keys` directory (no traversal, no subdirectory). The harness validates the path and never reads the file. Only the engine reads it. |
+| `foreign_model` | The absolute path to an existing file, substituted for `{model}`. Required when the line uses `{model}`. |
+| `foreign_model_dir` | The absolute path to an existing directory, substituted for `{model-dir}`. Required when the line uses `{model-dir}`. |
+| `foreign_readiness_path` | The HTTP readiness path (default `/health`). One bare path; no placeholder. |
+| `foreign_readiness_status` | The HTTP status that means ready (default `200`). |
+| `foreign_readiness_flag` | One bare JSON field name. With this key the readiness answer must be JSON, and the named field must not be `false`. |
+| `foreign_stop` | **Later slice.** A row that declares it is refused at scan, naming the key: the first slice launches process-mode rows only. |
+| `foreign_container` | **Later slice.** Refused like `foreign_stop`. |
 
 The harness renders strata rows; it never hands the row to the engine. At
 every load the harness writes the full profile JSON into
@@ -788,4 +801,42 @@ Notes:
   records a served-id warning.
 - The staged script needs no `chmod` for the harness: it is always run with
   `bash`, so the shebang is documentation.
+
+### Foreign engines
+
+An `engine: foreign` row runs a program the harness does not know. The program
+serves one model on one port, under the same supervision a typed engine gets:
+the harness picks the port, forces the loopback bind, and owns the key, the
+weights, and the stop path.
+
+The adapter boots only when the config sets `allow_foreign_engine: true` (see
+`CONFIG.md`). Without the grant, the scan accepts the row and the apply step
+drops it with the unknown-engine reason, visible on the page. The boot writes a
+warning when the grant is on: the operator vouches for every foreign row on
+this machine.
+
+The launch uses no shell. The argv is `foreign_exe` followed by the rendered
+`foreign_args`. The closed placeholder set is `{host}`, `{port}`, `{key-file}`,
+`{model}`, and `{model-dir}`; an unknown brace pair is refused by name. `{host}`
+is always `127.0.0.1`, `{port}` is the assigned port, and the line must carry
+both. The words `--host`, `--port`, `--api-key`, `--model`, and `--model-id` are
+refused by exact name and by strict abbreviation: those decisions are
+harness-owned and travel through a placeholder or an owning row key. A longer
+engine option that only extends a reserved word (for example
+`--host-cache-mib`) passes.
+
+The harness never reads the key file. The row names the path, the harness
+validates that it sits directly under a `.simpleharn/keys` directory and is
+named `<word>.key`, and the path travels only inside argv.
+
+Readiness is `GET foreign_readiness_path` on the assigned port: `/health` with
+status `200` by default. `foreign_readiness_flag` adds one rule: the answer must
+be JSON and the named field must not be `false`.
+
+This slice starts and supervises the process; it has no stop hook and no
+container mode. `foreign_stop` and `foreign_container` are refused, naming the
+key and the later slice. The adapter measures nothing. A `cost: fixed` row books
+its declared `vram_gb`, a `cost: greedy` row runs under the launch floor, and
+`cost: exact` is refused: the foreign adapter promises no engine-computed
+measurement.
 

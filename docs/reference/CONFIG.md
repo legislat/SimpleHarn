@@ -77,6 +77,7 @@ inert: they change nothing, warn nothing, and grant nothing.
 | `modelconf_dir` | `<exe dir>\ModelConf` | Catalog directory. |
 | `tray_enabled` | `true` | Tray icon at boot. |
 | `allow_mock_engine` | `false` | Test-only. When true, boot registers the mock engine adapter and warns that it is not for production. A row with `engine: mock` is refused when the grant is false. |
+| `allow_foreign_engine` | `false` | When true, boot registers the foreign engine adapter and writes a warning that the operator vouches for every `engine: foreign` row on this machine. Without the grant, a foreign row is dropped with the unknown-engine reason. See "Foreign engines" in `MODELS.md`. |
 | `prefetch_on_release` | `false` | Experimental. When true, a load that commits a release reads the weight files the incoming model's launch opens into the OS cache during the release wait, so the reload reads from cache. A llama row warms `model:` and `mmproj:`; a basalt row warms its `model:` pack; other engines open nothing these keys name and warm nothing. The warm is a pure hint: it changes no admission decision, never blocks a step, and a failed warm changes no job outcome. `DEFERRED-IDEAS.md` (section 3) owns the measurement it still waits for. |
 
 ## The `categories` key

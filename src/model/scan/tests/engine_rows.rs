@@ -299,6 +299,118 @@ fn a_xolotl_relative_model_that_misses_is_model_path_missing() {
     );
 }
 
+/// The first-slice door at scan: a granted-posture foreign row (a real
+/// executable, a valid line) that declares the later-slice `foreign_stop`
+/// key is refused naming the key and the later slice — the row never
+/// publishes toward a launch the adapter cannot honour. Falsifier: drop the
+/// reserved-key leg and the row publishes, then dies at spec time after an
+/// eviction.
+#[test]
+fn a_foreign_row_declaring_the_stop_hook_is_refused_naming_the_key_and_slice() {
+    let dir = crate::testutil::temp_dir("scan-foreign-stop");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("engine.exe"), b"e").expect("exe fixture");
+    std::fs::write(
+        dir.join("stopped.yaml"),
+        format!(
+            "engine: foreign\nvram_gb: 2\nforeign_exe: {}\n\
+                 foreign_args: --bind, {{host}}, --lp, {{port}}\nforeign_stop: stop.sh\n",
+            dir.join("engine.exe").display(),
+        ),
+    )
+    .expect("write");
+    let catalog = scan_dir(&dir);
+    assert!(
+        catalog.models.is_empty(),
+        "a first-slice row must not publish: {:?}",
+        catalog.errors
+    );
+    let problem = catalog
+        .errors
+        .iter()
+        .find(|e| e.file.contains("stopped.yaml"))
+        .expect("the declaring row is reported");
+    assert!(
+        problem.reason.contains("foreign_stop") && problem.reason.contains("later"),
+        "the refusal names the key and the later slice: {}",
+        problem.reason
+    );
+}
+
+/// The foreign exe is a spawn path: a named one the disk lacks is the same
+/// `ModelPathMissing` door as missing weights (refuse before admission can
+/// evict a resident for the doomed spawn), not a generic typed reject.
+/// Falsifier: mapping `MissingPath` to `Other` reports the right file under
+/// the wrong kind.
+#[test]
+fn a_foreign_row_naming_a_missing_exe_is_model_path_missing() {
+    let dir = crate::testutil::temp_dir("scan-foreign-missing-exe");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // The doomed path must be spelled in the host grammar to reach the stat.
+    #[cfg(windows)]
+    let doomed = r"Z:\nope\gone.exe";
+    #[cfg(not(windows))]
+    let doomed = "/nope/scan-foreign-gone.exe";
+    std::fs::write(
+        dir.join("gone.yaml"),
+        format!(
+            "engine: foreign\nvram_gb: 2\nforeign_exe: {doomed}\nforeign_args: --bind, {{host}}, --lp, {{port}}\n"
+        ),
+    )
+    .expect("write");
+    let catalog = scan_dir(&dir);
+    assert!(
+        catalog.models.is_empty(),
+        "a doomed spawn must not publish: {:?}",
+        catalog.errors
+    );
+    let error = catalog
+        .errors
+        .iter()
+        .find(|e| e.kind == ScanKind::ModelPathMissing)
+        .expect("the missing exe travels the model-path door");
+    assert!(error.file.contains("gone.yaml"), "{error:?}");
+    assert!(error.reason.contains("gone.exe"), "{}", error.reason);
+}
+
+/// A harness-owned word smuggled through `foreign_args` meets the policy
+/// surface (`PolicyRefused`) at scan, naming the flag and its owner, exactly
+/// like the `extra_args`/`basalt_engine_args` family: the row's
+/// `extra_words` contract in `from_flat` is the first door, and the scan's
+/// direct `validate_row` leg keeps the mapping consistent. Falsifier: strip
+/// the foreign row's `extra_words` contract and the word reaches the render.
+#[test]
+fn a_foreign_row_with_a_harness_owned_arg_word_is_policy_refused() {
+    let dir = crate::testutil::temp_dir("scan-foreign-hostile-arg");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("engine.exe"), b"e").expect("exe fixture");
+    std::fs::write(
+        dir.join("row.yaml"),
+        format!(
+            "engine: foreign\nvram_gb: 2\nforeign_exe: {}\n\
+                 foreign_args: --bind, {{host}}, --lp, {{port}}, --api-key=sekrit\n",
+            dir.join("engine.exe").display(),
+        ),
+    )
+    .expect("write");
+    let catalog = scan_dir(&dir);
+    assert!(
+        catalog.models.is_empty(),
+        "a harness-owned flag must refuse the row: {:?}",
+        catalog.errors
+    );
+    let error = catalog
+        .errors
+        .iter()
+        .find(|e| e.kind == ScanKind::PolicyRefused)
+        .expect("the hostile word is the policy surface, never a typed reject");
+    assert!(error.file.contains("row.yaml"), "{error:?}");
+    assert!(
+        error.reason.contains("--api-key") && error.reason.contains("harness-owned"),
+        "the refusal names the flag and its owner: {}",
+        error.reason
+    );
+}
 /// Ruling 6 at the scan door: a DSpark sidecar the row names and the
 /// disk lacks refuses at rescan by path, not at load after eviction.
 #[test]

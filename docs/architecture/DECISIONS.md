@@ -815,3 +815,15 @@ references still resolve. Every entry carries one status prefix:
   `docs/reference/MODELS.md` "Capacity-dialect probe"; origin in the
   2026-11-30 engine-update sweep report | 2026-11-30 | operator rulings in
   the task session that opened the change
+- **Accepted** Foreign engine adapter, first slice (operator task
+  TASK-FOREIGN-ENGINE): "compile one `engine: foreign` adapter into the
+  harness, registered only when the config key `allow_foreign_engine` grants
+  it; a row renders argv with no shell from `foreign_args` and the closed
+  placeholder set `{host}`, `{port}`, `{key-file}`, `{model}`, `{model-dir}`;
+  `{host}` is loopback and the line must carry `{host}` and `{port}`;
+  harness-owned flags refuse by exact name and by strict abbreviation; the
+  key file is validated by shape and never read by the harness; stop-hook and
+  container keys are refused naming a later slice; the adapter measures
+  nothing and `cost: exact` is refused." Detail in
+  `docs/reference/MODELS.md` "Foreign engines" | 2026-11-30 | operator task
+  TASK-FOREIGN-ENGINE

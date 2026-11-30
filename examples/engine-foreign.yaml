@@ -1,0 +1,31 @@
+# foreign row template. Required keys: foreign_exe, foreign_args. The config
+# must set allow_foreign_engine: true, or the row is dropped with the
+# unknown-engine reason. All paths below are PLACEHOLDERS: replace them with
+# real absolute paths before copying this file into ModelConf.
+engine: foreign
+category: WORK
+vram_gb: 12
+foreign_exe: C:\tools\my-engine\my-engine.exe
+# Optional. Defaults to the parent directory of foreign_exe.
+# foreign_cwd: C:\tools\my-engine
+# One word per comma-separated entry. The line MUST carry {host} and {port}
+# at least once: the harness always substitutes 127.0.0.1 and its assigned
+# slot port, and it refuses --host, --port, --api-key, --model, and --model-id
+# by name. The closed placeholder set is {host}, {port}, {key-file}, {model},
+# and {model-dir}; any other brace pair is refused by name.
+foreign_args: --model-path, {model}, --listen, {host}, --port-slot, {port}
+# Optional. The weights file {model} carries. Required when the line uses it.
+foreign_model: C:\models\my-model.bin
+# Optional key grant. With foreign_key: true, {key-file} may appear in the
+# line. The file must be named <word>.key and sit directly under a
+# .simpleharn/keys directory; the harness validates the path and never reads
+# the file.
+# foreign_key: true
+# foreign_key_file: C:\models\.simpleharn\keys\my-engine.key
+# Optional readiness overrides (defaults shown).
+# foreign_readiness_path: /health
+# foreign_readiness_status: 200
+# foreign_readiness_flag: loaded
+# Readiness is GET foreign_readiness_path on the assigned port. See MODELS.md
+# "Foreign engines". Stop hook and container keys belong to a later slice and
+# are refused today.

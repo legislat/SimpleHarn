@@ -679,6 +679,17 @@ pub struct AppConfig {
     /// builds its own adapter map. Always serialized, like [`CategoryConfig::control`].
     #[serde(default)]
     pub allow_mock_engine: bool,
+    /// Gate for the operator-vouched `foreign` engine adapter: production boot
+    /// registers it **only** when this is true. The adapter launches an
+    /// arbitrary absolute program the row names, so setting this is the
+    /// operator's vouch for every `engine: foreign` row on the machine; the
+    /// row still cannot pick the bind, the port, or a key outside the harness
+    /// key directory, and never runs a shell. A row with `engine: foreign` is
+    /// refused at preflight when the grant is false. Boot warns when the grant
+    /// is on, like [`AppConfig::allow_mock_engine`]. Always serialized, so the
+    /// file states the posture explicitly instead of relying on the default.
+    #[serde(default)]
+    pub allow_foreign_engine: bool,
     /// Experimental warm-during-release knob (off by default). When true, a
     /// load that commits a victim fires a fire-and-forget OS-cache warm of
     /// the incoming model's weight files on the blocking pool, using the
@@ -742,6 +753,7 @@ impl fmt::Debug for AppConfig {
             control_token,
             allow_unauthenticated_network_bind,
             allow_mock_engine,
+            allow_foreign_engine,
             prefetch_on_release,
             engines,
         } = self;
@@ -783,6 +795,7 @@ impl fmt::Debug for AppConfig {
                 allow_unauthenticated_network_bind,
             )
             .field("allow_mock_engine", allow_mock_engine)
+            .field("allow_foreign_engine", allow_foreign_engine)
             .field("prefetch_on_release", prefetch_on_release)
             .field("engines", engines)
             .finish()
@@ -817,6 +830,7 @@ impl Default for AppConfig {
             control_token: None,
             allow_unauthenticated_network_bind: false,
             allow_mock_engine: false,
+            allow_foreign_engine: false,
             prefetch_on_release: false,
             engines: None,
             source_path: None,
@@ -1990,6 +2004,7 @@ mod tests {
             control_token: Some("SENTINEL-B".to_string()),
             allow_unauthenticated_network_bind: true,
             allow_mock_engine: true,
+            allow_foreign_engine: true,
             prefetch_on_release: true,
             ..AppConfig::default()
         };
@@ -2017,6 +2032,7 @@ mod tests {
             ("source_path", "simpleharn.json"),
             ("allow_unauthenticated_network_bind", "true"),
             ("allow_mock_engine", "true"),
+            ("allow_foreign_engine", "true"),
             ("prefetch_on_release", "true"),
         ] {
             assert!(
@@ -2317,6 +2333,50 @@ mod tests {
         let reloaded = AppConfig::parse(&text).expect("persisted denial parses");
         assert!(!reloaded.allow_mock_engine);
         assert!(reloaded.validate().is_empty());
+    }
+
+    /// The foreign grant follows the same door as the mock grant: absent
+    /// means off, an older file still parses, only the key turns it on, and
+    /// the value must survive a write-back and a restart (a restart that
+    /// quietly flipped it would hand an arbitrary launch door to stray
+    /// rows — or revoke the operator's setup without an edit).
+    #[test]
+    fn allow_foreign_engine_defaults_off_and_survives_the_write_back() {
+        let absent = AppConfig::parse("{}").expect("defaults parse");
+        assert!(
+            !absent.allow_foreign_engine,
+            "a stray `engine: foreign` yaml must not find an adapter at boot"
+        );
+        let older_file = AppConfig::parse("{\"tray_enabled\": false, \"load_timeout_s\": 300}")
+            .expect("a config written before the key existed still parses");
+        assert!(!older_file.allow_foreign_engine);
+        assert!(older_file.validate().is_empty());
+
+        let opted_in = AppConfig::parse("{\"allow_foreign_engine\": true}").expect("flag parses");
+        assert!(
+            opted_in.allow_foreign_engine,
+            "the key is the only thing that turns the grant on"
+        );
+        assert!(opted_in.validate().is_empty());
+
+        let opted_in = AppConfig {
+            allow_foreign_engine: true,
+            ..AppConfig::default()
+        };
+        let text = write_back_text(&opted_in);
+        let reloaded = AppConfig::parse(&text).expect("persisted grant parses");
+        assert!(
+            reloaded.allow_foreign_engine,
+            "an opt-in must survive a write-back and a restart"
+        );
+
+        let text = write_back_text(&AppConfig::default());
+        let stamped: serde_json::Value = serde_json::from_str(&text).expect("stamped json parses");
+        assert_eq!(
+            stamped["allow_foreign_engine"],
+            serde_json::Value::Bool(false),
+            "the default must be written, not skipped"
+        );
     }
 
     #[test]

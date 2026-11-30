@@ -21,6 +21,17 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 
 ### Added
 
+- The harness now compiles an `engine: foreign` adapter: one row can launch an
+  arbitrary engine program under the same supervision as a typed engine. The
+  config key `allow_foreign_engine` (default `false`) registers it, and boot
+  warns when it is registered. The argv renders with no shell from
+  `foreign_args` and the closed placeholder set `{host}`, `{port}`,
+  `{key-file}`, `{model}`, `{model-dir}`. The bind stays loopback. The port is
+  the harness slot. `--host`, `--port`, `--api-key`, `--model`, and
+  `--model-id` refuse by exact name and by strict abbreviation. The key file
+  is validated by shape (`<word>.key` directly under a `.simpleharn/keys`
+  directory). The harness never reads it. Stop-hook and container keys are
+  refused, naming the key and the later slice.
 - The typed ninfer row key `ninfer_context_capacity` carries the context
   pool for engine images that replaced `--kv-capacity` with
   `--context-capacity` (master commit `22c225b0`). A row needs a byte size

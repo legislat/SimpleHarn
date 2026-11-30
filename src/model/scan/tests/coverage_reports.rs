@@ -155,6 +155,18 @@ fn the_golden_yaml_covers_every_consumed_key_and_scans_unknown_key_free() {
              ninfer_key_file: $HOME/.simpleharn/keys/golden-box.key\n\
              ninfer_serve_cmd: ninfer-serve\n\
              ninfer_env: CUDA_MODULE_LOADING=LAZY\n\
+             foreign_exe: C:/Engine/serve.exe\n\
+             foreign_args: --listen, {host}, --port-slot, {port}, --key-file-path, {key-file}, --model-path, {model}, --model-dir-path, {model-dir}\n\
+             foreign_cwd: C:/Engine\n\
+             foreign_model: D:/models/golden.gguf\n\
+             foreign_model_dir: D:/models\n\
+             foreign_key: true\n\
+             foreign_key_file: C:/Engine/.simpleharn/keys/golden.key\n\
+             foreign_readiness_path: /health\n\
+             foreign_readiness_status: 200\n\
+             foreign_readiness_flag: loaded\n\
+             foreign_stop: C:/Engine/stop.sh\n\
+             foreign_container: golden-box\n\
              external: false\n",
         )
         .expect("write golden");
@@ -399,6 +411,18 @@ fn consumed_keys_cover_every_key_the_code_reads() {
         "ninfer_model_id",
         "ninfer_key_file",
         "ninfer_serve_cmd",
+        "foreign_exe",
+        "foreign_args",
+        "foreign_cwd",
+        "foreign_model",
+        "foreign_model_dir",
+        "foreign_key",
+        "foreign_key_file",
+        "foreign_readiness_path",
+        "foreign_readiness_status",
+        "foreign_readiness_flag",
+        "foreign_stop",
+        "foreign_container",
         "external",
     ] {
         assert!(
