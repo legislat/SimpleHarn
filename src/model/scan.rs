@@ -204,6 +204,7 @@ const CONSUMED_KEYS: &[&str] = &[
     "ninfer_autostart",
     "ninfer_container",
     "ninfer_profile",
+    "ninfer_context_capacity",
     "ninfer_key",
     "ninfer_image",
     "ninfer_model_name",
