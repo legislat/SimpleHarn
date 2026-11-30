@@ -273,10 +273,11 @@ fn row_capacity_value(raw: &BTreeMap<String, String>) -> Option<String> {
 
 /// Whether a `ninfer_context_capacity` value is admissible: the word `auto`
 /// (the engine sizes the pool itself), or a byte-size token — digits with an
-/// optional `.digits` fraction, an optional `K`/`M`/`G`/`T`/`P` multiplier,
-/// and an optional `B`/`iB` unit, all case-insensitive (`536870912`, `512M`,
-/// `512MB`, `512MiB`, `1.5G`). A `iB` without a multiplier is refused: a
-/// binary unit with no prefix names no scale.
+/// optional `.digits` fraction and an optional `B`/`KiB`/`MiB`/`GiB` unit,
+/// case-insensitive (`536870912`, `512MiB`, `15GiB`, `1.5GiB`). The engine's
+/// own help names exactly those units; a bare `K`/`M`/`G`, a decimal `MB`, or
+/// a binary `iB` without a prefix is refused here because the engine rejects
+/// it (card leg 2026-11-30: `15G` printed usage and never served).
 fn valid_capacity_value(value: &str) -> bool {
     if value == "auto" {
         return true;
@@ -300,19 +301,12 @@ fn valid_capacity_value(value: &str) -> bool {
             return false;
         }
     }
-    let multiplied = i < bytes.len()
-        && matches!(
-            bytes[i].to_ascii_uppercase(),
-            b'K' | b'M' | b'G' | b'T' | b'P'
-        );
-    if multiplied {
-        i += 1;
-    }
-    if i == bytes.len() {
-        return true;
-    }
     let unit = &value[i..];
-    unit.eq_ignore_ascii_case("b") || (multiplied && unit.eq_ignore_ascii_case("ib"))
+    unit.is_empty()
+        || unit.eq_ignore_ascii_case("b")
+        || unit.eq_ignore_ascii_case("kib")
+        || unit.eq_ignore_ascii_case("mib")
+        || unit.eq_ignore_ascii_case("gib")
 }
 
 /// The context a ninfer row actually serves: the max-context of the profile its
@@ -2214,21 +2208,18 @@ mod tests {
     /// K/M/G/T/P, optional B/iB, any case); every other spelling is a
     /// refusal naming the key. `auto` renders verbatim — the engine sizes
     /// the pool, and the render logs that the figure is not booked as the
-    /// profile kv. Falsifier: pass any value through and a typo reaches
-    /// `ninfer-serve` as a pool size the booking never measured.
+    /// profile kv. Only the engine's own units pass (`B`/`KiB`/`MiB`/`GiB`
+    /// or a bare byte count). Falsifier: a bare `G`/`MB` reaches
+    /// `ninfer-serve`, prints usage, and never serves (card leg 2026-11-30).
     #[test]
     fn the_capacity_value_is_a_byte_size_or_auto_and_everything_else_refuses() {
         for good in [
             "536870912",
             "1024B",
-            "512M",
-            "512MB",
             "512MiB",
             "512mib",
-            "1.5G",
             "1.5GiB",
-            "20t",
-            "8P",
+            "15GiB",
             "auto",
         ] {
             let mut pairs = template_pairs();
@@ -2244,6 +2235,20 @@ mod tests {
             );
         }
         for bad in [
+            "512M",
+            "512MB",
+            "1.5G",
+            "20t",
+            "8P",
+            "15G",
+            "15GB",
+            "15K",
+            "15T",
+            "15P",
+            "15Ki",
+            "15Gi",
+            "15TiB",
+            "15PiB",
             "512Q",
             "1024iB",
             "512.",
