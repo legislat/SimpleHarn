@@ -2783,30 +2783,37 @@ async fn a_control_command_child_carries_no_harness_environment() {
 }
 
 /// The fit probe rides the ONE control-command family. A tool that is
-/// not there answers `None` to the caller (the wrapper itself warned — a
-/// spawn failure, never a fabricated projection), and a real child's stdout
-/// travels verbatim toward the strict parser. `cmd.exe` is a harmless
-/// stand-in: the fit tool itself is never exec'd by tests.
+/// not there answers the terminal `Failed` class to the caller (the wrapper
+/// itself warned — a spawn failure, never a fabricated projection, and a
+/// class the scheduler never retries), and a real child's stdout travels
+/// verbatim toward the strict parser. `cmd.exe` is a harmless stand-in: the
+/// fit tool itself is never exec'd by tests.
 #[cfg(windows)]
 #[tokio::test]
-async fn the_fit_probe_answers_stdout_when_the_tool_answers_and_none_when_it_cannot() {
+async fn the_fit_probe_answers_stdout_when_the_tool_answers_and_failed_when_it_cannot() {
     let runtime = ProcessRuntime::new();
     let missing = std::path::Path::new("C:\\simpleharn-absent-volume\\llama-fit-params.exe");
-    assert_eq!(
-        runtime
-            .run_probe_command(missing, &["--version".to_string()], Duration::from_secs(2))
-            .await,
-        None,
-        "a tool that cannot start is silence to the caller, not an empty answer"
+    assert!(
+        matches!(
+            runtime
+                .run_probe_command(missing, &["--version".to_string()], Duration::from_secs(2))
+                .await,
+            crate::engine::ProbeOutcome::Failed
+        ),
+        "a tool that cannot start is a terminal failure to the caller, not an \
+         empty answer and never a retryable timeout"
     );
-    let answer = runtime
+    let answer = match runtime
         .run_probe_command(
             std::path::Path::new("cmd.exe"),
             &["/c".to_string(), "echo CUDA0 1 2 3".to_string()],
             Duration::from_secs(20),
         )
         .await
-        .expect("cmd.exe answers on every windows host");
+    {
+        crate::engine::ProbeOutcome::Answered(answer) => answer,
+        other => panic!("cmd.exe answers on every windows host: {other:?}"),
+    };
     assert!(
         answer.contains("CUDA0 1 2 3"),
         "stdout travels to the parser: {answer:?}"

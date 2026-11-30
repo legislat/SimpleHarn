@@ -41,10 +41,14 @@ pub(crate) fn version_args() -> Vec<String> {
 /// as given, even on a card with 1.2 GiB free).
 pub(crate) const FIT_PRINT_ARGS: &[&str] = &["--fit-print", "on"];
 
-/// The fallback deadline for one probe when `engines.llama.fit_probe_timeout_s`
-/// is unset: the control-command family's own floor (live probe measured
-/// ~0.66 s, so this is ~15x headroom, not a guess at a calibration constant).
-pub(crate) const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The fallback deadline for one probe attempt when
+/// `engines.llama.fit_probe_timeout_s` is unset. The live probe measured
+/// ~0.66 s and ran standalone in 1.1 s during the 2026-11-30 boot window,
+/// where a 10 s deadline still timed out three rows under load. The warm
+/// pass is off-actor and never gates a load, so 30 s is boot-window
+/// headroom, not a guess at a calibration constant; a timed-out attempt
+/// retries once (see `run_probe_with_retry` in `src/scheduler/fit.rs`).
+pub(crate) const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a fit figure could not be produced. Every variant is a warn + ladder
 /// fallback, never a fabricated number.
@@ -658,5 +662,18 @@ mod tests {
         assert!(matches!(error, FitError::Unconfigured { .. }), "{error}");
         let ok = FitConstants::resolve(Some(2.0), None, Some(4)).expect("margin set");
         assert_eq!(ok.probe_timeout, Duration::from_secs(4));
+    }
+
+    /// Falsifier for the mechanism default: an unset timeout resolves to
+    /// `DEFAULT_PROBE_TIMEOUT`, which is 30 s. Revert that constant to 10 s
+    /// and this pin goes red while the override pin above stays green.
+    #[test]
+    fn an_unset_timeout_resolves_to_the_thirty_second_default() {
+        let ok = FitConstants::resolve(Some(2.0), None, None).expect("default");
+        assert_eq!(
+            ok.probe_timeout,
+            std::time::Duration::from_secs(30),
+            "the default probe deadline is 30 s"
+        );
     }
 }

@@ -6,7 +6,7 @@
 //! through the actor channel. The `impl ActorState` block at the end of this
 //! module owns the actor's fit cache, epoch, and stamps on the actor's turn.
 
-use crate::engine::EngineRuntime;
+use crate::engine::{EngineRuntime, ProbeOutcome};
 use crate::model::ModelEntry;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -84,6 +84,89 @@ pub(super) struct FitProbePlan {
     pub(super) tools: Vec<FitToolPlan>,
 }
 
+/// Which probe leg asks the seam for an attempt. The timeout logs name the
+/// leg: a row leg leaves its declared/estimate ladder standing, while a
+/// version leg silences its tool's whole group and the actor's own version
+/// handler already names that consequence once. Row wording on a version
+/// answer would be wrong, and a second copy of that consequence would be two
+/// warns for one timed-out leg.
+#[derive(Clone, Copy)]
+enum ProbeLeg {
+    Version,
+    Row,
+}
+
+impl ProbeLeg {
+    /// The log field that names this leg.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Version => "version",
+            Self::Row => "row",
+        }
+    }
+
+    /// The single final warn for a leg whose two attempts both timed out. The
+    /// version leg names only the cause — the consequence is the version
+    /// handler's line, never a duplicate of it here.
+    fn warn_final_timeout(self, program: &Path, timeout: Duration) {
+        match self {
+            Self::Version => tracing::warn!(
+                program = %program.display(),
+                leg = self.label(),
+                timeout_s = timeout.as_secs(),
+                "the fit version probe timed out on both attempts"
+            ),
+            Self::Row => tracing::warn!(
+                program = %program.display(),
+                leg = self.label(),
+                timeout_s = timeout.as_secs(),
+                "fit probe timed out; the row keeps its declared/estimate ladder"
+            ),
+        }
+    }
+}
+
+/// One probe against the runtime seam, retried exactly once on a timeout:
+/// both probe legs run off-actor and never gate a load, so a slow-but-healthy
+/// calculator gets a second bounded attempt instead of costing its group the
+/// projection (the 2026-11-30 boot log: three llama rows timed out at the old
+/// 10 s deadline while the same probe ran standalone in 1.1 s). Two attempts
+/// at most, each bounded by the same configured deadline. A refusal (non-zero
+/// exit) or a start failure is terminal on its first attempt — the process
+/// runtime already named it, and a real refusal must not be asked twice. The
+/// first timeout logs one debug (retrying); the named warn lands once on the
+/// final timeout outcome, worded for the asking leg ([`ProbeLeg`]). `Some` is
+/// the stdout to parse; `None` answers the caller's existing failure path
+/// (warn + ladder).
+async fn run_probe_with_retry(
+    runtime: &Arc<dyn EngineRuntime>,
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    leg: ProbeLeg,
+) -> Option<String> {
+    match runtime.run_probe_command(program, args, timeout).await {
+        ProbeOutcome::Answered(stdout) => Some(stdout),
+        ProbeOutcome::Failed => None,
+        ProbeOutcome::TimedOut => {
+            tracing::debug!(
+                program = %program.display(),
+                leg = leg.label(),
+                timeout_s = timeout.as_secs(),
+                "fit probe timed out; retrying the probe once"
+            );
+            match runtime.run_probe_command(program, args, timeout).await {
+                ProbeOutcome::Answered(stdout) => Some(stdout),
+                ProbeOutcome::Failed => None,
+                ProbeOutcome::TimedOut => {
+                    leg.warn_final_timeout(program, timeout);
+                    None
+                }
+            }
+        }
+    }
+}
+
 /// The version leg shared by the warm pass and the admit refresh: report what
 /// the calculator says it is, then answer whether rows may run at all — no
 /// answer is silence for that tool's whole group (a tool that will not say its
@@ -122,13 +205,14 @@ pub(super) async fn run_fit_version_leg(
         );
         return false;
     }
-    let answer = runtime
-        .run_probe_command(
-            &tool.program,
-            &crate::engine::fit::version_args(),
-            tool.constants.probe_timeout,
-        )
-        .await;
+    let answer = run_probe_with_retry(
+        runtime,
+        &tool.program,
+        &crate::engine::fit::version_args(),
+        tool.constants.probe_timeout,
+        ProbeLeg::Version,
+    )
+    .await;
     let established = answer.is_some();
     let _ = tx.send(ActorMsg::FitVersionDone {
         gen,
@@ -148,9 +232,14 @@ pub(super) async fn run_fit_row_leg(
     tool: &FitToolPlan,
     row: &FitRowPlan,
 ) -> Result<(f64, Option<crate::model::FileFingerprint>), String> {
-    match runtime
-        .run_probe_command(&tool.program, &row.args, tool.constants.probe_timeout)
-        .await
+    match run_probe_with_retry(
+        runtime,
+        &tool.program,
+        &row.args,
+        tool.constants.probe_timeout,
+        ProbeLeg::Row,
+    )
+    .await
     {
         Some(stdout) => {
             crate::engine::fit::parse_and_book(&stdout, row.has_mmproj, &tool.constants)

@@ -200,8 +200,13 @@ declared `vram_gb` books instead of it; the declared value stays the floor.
 When
 `engines.llama.fit_probe` is on, the harness runs the engine's own
 `llama-fit-params` calculator before spawn and books that figure when it
-exceeds the declared `vram_gb`. A Fit figure is **never persisted**, so the
-stale-measurement failure class cannot exist for it. The harness re-verifies
+exceeds the declared `vram_gb`. One probe attempt must answer within the
+deadline. The default deadline is 30 seconds. The key
+`engines.llama.fit_probe_timeout_s` sets the deadline (see `CONFIG.md`). The
+harness retries a probe that times out exactly once, at the same deadline. A
+probe that exits with an error or cannot start gets no retry. A Fit figure is
+**never persisted**, so the stale-measurement failure class cannot exist
+for it. The harness re-verifies
 it against the calculator's exact version on every launch. On the page a Fit
 row reads amber "engine-projected" until a witnessed serve confirms it
 within the margin, then it turns green. The colour is a confidence signal;

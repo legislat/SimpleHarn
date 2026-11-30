@@ -1,25 +1,43 @@
 use super::*;
-use crate::scheduler::FitEntry;
+use crate::engine::ProbeOutcome;
+use crate::scheduler::{FitEntry, SchedulerHandle};
 
 /// Test double for the fit probe: records every (program, argv) it is
 /// asked to run and answers from two canned queues — one per `--version`
-/// call, one per row call, in arrival order; an exhausted queue answers
-/// `None` (the tool did not answer). It NEVER spawns: `cargo test` must
-/// never exec a real `llama-fit-params.exe`, and a load reaching this
+/// call, one per row call, in arrival order — each item a full attempt
+/// class ([`ProbeOutcome`]); an exhausted queue answers `Failed` (the tool
+/// did not answer, terminal, never retried). It NEVER spawns: `cargo test`
+/// must never exec a real `llama-fit-params.exe`, and a load reaching this
 /// runtime is a test bug.
 struct FitProbeRuntime {
     calls: Mutex<Vec<(String, Vec<String>)>>,
-    version: Mutex<std::collections::VecDeque<Option<String>>>,
-    row: Mutex<std::collections::VecDeque<Option<String>>>,
+    version: Mutex<std::collections::VecDeque<ProbeOutcome>>,
+    row: Mutex<std::collections::VecDeque<ProbeOutcome>>,
 }
 
 impl FitProbeRuntime {
-    fn new(version: Vec<Option<String>>, row: Vec<Option<String>>) -> Self {
+    fn new(version: Vec<ProbeOutcome>, row: Vec<ProbeOutcome>) -> Self {
         FitProbeRuntime {
             calls: Mutex::new(Vec::new()),
             version: Mutex::new(version.into()),
             row: Mutex::new(row.into()),
         }
+    }
+
+    /// Row-argv calls only (the `--version` epoch leg excluded).
+    fn row_attempts(&self) -> usize {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .iter()
+            .filter(|(_, args)| args != &crate::engine::fit::version_args())
+            .count()
+    }
+
+    /// Every call this double recorded, across both legs. A helper so no pin
+    /// holds the calls guard across an await.
+    fn total_attempts(&self) -> usize {
+        self.calls.lock().expect("calls lock").len()
     }
 }
 
@@ -59,7 +77,7 @@ impl crate::engine::EngineRuntime for FitProbeRuntime {
         program: &std::path::Path,
         args: &[String],
         _timeout: Duration,
-    ) -> Option<String> {
+    ) -> ProbeOutcome {
         self.calls
             .lock()
             .expect("calls lock")
@@ -70,7 +88,7 @@ impl crate::engine::EngineRuntime for FitProbeRuntime {
             &self.row
         };
         let mut answers = queue.lock().expect("queue lock");
-        answers.pop_front().unwrap_or(None)
+        answers.pop_front().unwrap_or(ProbeOutcome::Failed)
     }
 }
 
@@ -445,8 +463,8 @@ async fn the_warm_pass_books_the_projection_and_never_touches_the_yaml() {
                     model: turbo.gguf\ncontext: 4096\nngl: 99\n";
     std::fs::write(dir.join("fit-turbo.yaml"), yaml).expect("seed llama yaml");
     let probe = Arc::new(FitProbeRuntime::new(
-        vec![Some("b11669".to_string())],
-        vec![Some(FIT_CAPTURED.to_string())],
+        vec![ProbeOutcome::Answered("b11669".to_string())],
+        vec![ProbeOutcome::Answered(FIT_CAPTURED.to_string())],
     ));
     let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
     adapters.insert(
@@ -527,6 +545,253 @@ async fn the_warm_pass_books_the_projection_and_never_touches_the_yaml() {
         yaml,
         "the figure never reaches the operator's bytes: warm booking does not write"
     );
+}
+
+/// Warm pass over one probeable row driven by the given probe double: the
+/// shared harness of the timeout-retry pins, never loading anything.
+fn start_fit_pass(
+    probe: &Arc<FitProbeRuntime>,
+    dir: &std::path::Path,
+    name: &str,
+) -> SchedulerHandle {
+    std::fs::write(dir.join("turbo.gguf"), b"weights").expect("model stand-in");
+    let yaml = format!(
+        "name: {name}\nengine: llama\ncategory: work\nvram_gb: 24\n\
+                    model: turbo.gguf\ncontext: 4096\nngl: 99\n"
+    );
+    std::fs::write(dir.join(format!("{name}.yaml")), yaml).expect("seed llama yaml");
+    let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
+    adapters.insert(
+        "llama".to_string(),
+        Arc::new(MockAdapter) as Arc<dyn EngineAdapter>,
+    );
+    Scheduler::start(
+        fit_config(dir),
+        dir.to_path_buf(),
+        adapters,
+        Arc::clone(probe) as Arc<dyn crate::engine::EngineRuntime>,
+        Arc::new(LedgerOnlyWitness) as Arc<dyn crate::budget::VramWitness>,
+    )
+}
+
+/// Poll until the probe double has recorded `wanted` calls: the warm pass
+/// starts after `FIT_WARM_DELAY`, so completion is polled, never slept for.
+async fn await_probe_calls(probe: &Arc<FitProbeRuntime>, wanted: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if probe.calls.lock().expect("calls lock").len() >= wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fit pass never reached {wanted} probe calls: {:?}",
+            probe.calls.lock().expect("calls lock")
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The warn capture is process-global; the `program` field the timeout logs
+/// carry is the tool path, so the per-test temp dir is the quarantine for
+/// these path-fielded lines.
+fn logs_holding(
+    capture: &Arc<Mutex<Vec<CapturedWarn>>>,
+    needle: &str,
+    dir: &std::path::Path,
+) -> usize {
+    capture
+        .lock()
+        .expect("capture lock")
+        .iter()
+        .filter(|(message, fields)| {
+            message.contains(needle)
+                && fields
+                    .values()
+                    .any(|value| value.contains(&dir.display().to_string()))
+        })
+        .count()
+}
+
+/// Timeout-retry pin: a probe that times out once and answers the retry
+/// books the engine's own projection — two attempts per leg — and the final
+/// timeout warn never fires. Falsifier: on the pre-fix single-attempt legs
+/// the first timeout answered silence, so the warm pass never lands a
+/// figure.
+#[tokio::test]
+async fn a_probe_that_times_out_then_answers_on_the_retry_still_books() {
+    let capture = install_warn_capture();
+    let dir = crate::testutil::temp_dir("fit-retry-book");
+    seed_fit_tools(&dir);
+    let probe = Arc::new(FitProbeRuntime::new(
+        vec![
+            ProbeOutcome::TimedOut,
+            ProbeOutcome::Answered("b11669".to_string()),
+        ],
+        vec![
+            ProbeOutcome::TimedOut,
+            ProbeOutcome::Answered(FIT_CAPTURED.to_string()),
+        ],
+    ));
+    let handle = start_fit_pass(&probe, &dir, "fitretryb");
+    let expected = 31_717.0 / 1024.0 + 0.5;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let catalog = loop {
+        let catalog = handle.catalog().await.expect("actor alive");
+        if catalog
+            .models
+            .iter()
+            .any(|m| m.name == "fitretryb" && m.fit_gb.is_some())
+        {
+            break catalog;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the retry never landed a figure (warns: {:?})",
+            capture.lock().expect("capture lock")
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.name == "fitretryb")
+        .expect("the row is there");
+    assert_eq!(
+        row.fit_gb,
+        Some(expected),
+        "the retry's answer books the projection"
+    );
+    let calls = probe.calls.lock().expect("calls lock");
+    assert_eq!(calls.len(), 4, "one retry per leg: {calls:?}");
+    drop(calls);
+    assert_eq!(
+        logs_holding(&capture, "timed out; the row keeps", &dir),
+        0,
+        "the retry answered: no final timeout warn"
+    );
+    assert_eq!(
+        logs_holding(&capture, "retrying the probe once", &dir),
+        2,
+        "each leg logged its first timeout once before retrying"
+    );
+}
+
+/// Two timeouts are terminal: two row attempts at most, the named warn
+/// lands exactly once on the final outcome, and the row keeps its
+/// declared/estimate ladder.
+#[tokio::test]
+async fn two_timeouts_warn_once_and_leave_the_row_on_the_ladder() {
+    let capture = install_warn_capture();
+    let dir = crate::testutil::temp_dir("fit-retry-fail");
+    seed_fit_tools(&dir);
+    let probe = Arc::new(FitProbeRuntime::new(
+        vec![ProbeOutcome::Answered("b11669".to_string())],
+        vec![ProbeOutcome::TimedOut, ProbeOutcome::TimedOut],
+    ));
+    let handle = start_fit_pass(&probe, &dir, "fitretryf");
+    await_probe_calls(&probe, 3).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(probe.row_attempts(), 2, "bounded at two attempts total");
+    // One quiet window alone cannot prove the bound: a deferred third attempt
+    // would land after it. The count must still be the same after a second,
+    // longer window.
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(
+        probe.row_attempts(),
+        2,
+        "the second window adds no attempt: two is the bound"
+    );
+    let catalog = handle.catalog().await.expect("actor alive");
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.name == "fitretryf")
+        .expect("the row is there");
+    assert_eq!(row.fit_gb, None, "a timed-out projection is never booked");
+    assert_eq!(
+        logs_holding(&capture, "timed out; the row keeps", &dir),
+        1,
+        "the named warn lands once, on the final outcome only"
+    );
+    assert_eq!(
+        logs_holding(&capture, "retrying the probe once", &dir),
+        1,
+        "the first timeout is one debug, not a warn"
+    );
+}
+
+/// A version-leg timeout is worded for its own leg: the named warn says the
+/// version probe timed out, never that a row keeps a ladder, and the leg is
+/// bounded at two attempts so its group's rows are never probed. Falsifier:
+/// drop the leg threading and the version warn lands with the row-ladder
+/// wording.
+#[tokio::test]
+async fn a_timed_out_version_leg_warns_with_its_own_wording() {
+    let capture = install_warn_capture();
+    let dir = crate::testutil::temp_dir("fit-version-timeout");
+    seed_fit_tools(&dir);
+    let probe = Arc::new(FitProbeRuntime::new(
+        vec![ProbeOutcome::TimedOut, ProbeOutcome::TimedOut],
+        vec![ProbeOutcome::Answered(FIT_CAPTURED.to_string())],
+    ));
+    let handle = start_fit_pass(&probe, &dir, "fitvertime");
+    await_probe_calls(&probe, 2).await;
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(
+        probe.total_attempts(),
+        2,
+        "the version leg is bounded at two attempts, and its silence stops the group"
+    );
+    assert_eq!(
+        probe.row_attempts(),
+        0,
+        "a group with no version answer never reaches its rows"
+    );
+    assert_eq!(
+        logs_holding(&capture, "the fit version probe timed out", &dir),
+        1,
+        "one final warn, worded for the version leg"
+    );
+    assert_eq!(
+        logs_holding(&capture, "timed out; the row keeps", &dir),
+        0,
+        "the version leg must not reuse the row-ladder wording"
+    );
+    let catalog = handle.catalog().await.expect("actor alive");
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.name == "fitvertime")
+        .expect("the row is there");
+    assert_eq!(row.fit_gb, None, "no version answer books no projection");
+}
+
+/// A refusal is terminal: the row leg asks exactly once. Retrying a real
+/// refusal was the rejected design; this pin binds the attempt count (the
+/// refusal warn itself belongs to the process seam).
+#[tokio::test]
+async fn a_refused_probe_gets_one_attempt_and_never_retries() {
+    let dir = crate::testutil::temp_dir("fit-refuse");
+    seed_fit_tools(&dir);
+    let probe = Arc::new(FitProbeRuntime::new(
+        vec![ProbeOutcome::Answered("b11669".to_string())],
+        vec![ProbeOutcome::Failed],
+    ));
+    let handle = start_fit_pass(&probe, &dir, "fitrefuse");
+    await_probe_calls(&probe, 2).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        probe.row_attempts(),
+        1,
+        "a real refusal is never asked a second time"
+    );
+    let catalog = handle.catalog().await.expect("actor alive");
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.name == "fitrefuse")
+        .expect("the row is there");
+    assert_eq!(row.fit_gb, None, "the refusal leaves the ladder standing");
 }
 
 #[test]

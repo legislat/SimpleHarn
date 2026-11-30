@@ -447,6 +447,21 @@ pub(crate) struct EngineMeasurement {
     pub confidence: MeasurementConfidence,
 }
 
+/// What one fit-probe attempt returned. The failure class must survive the
+/// runtime seam: the scheduler retries a timeout exactly once, while a real
+/// refusal (a non-zero exit or a start failure) stays a single terminal
+/// attempt — retrying a genuine refusal for no reason was the rejected
+/// design. The caller owns that policy; the runtime only classifies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    /// The command exited zero; the payload is its stdout.
+    Answered(String),
+    /// The command outlived the caller's deadline without an answer.
+    TimedOut,
+    /// The command refused with a non-zero exit, or could not start.
+    Failed,
+}
+
 /// Process-layer operations, driven by the scheduler actor but never executed inline
 /// in the actor loop (no I/O in the actor; one implementation).
 ///
@@ -533,21 +548,25 @@ pub trait EngineRuntime: Send + Sync {
 
     /// Fit seam: run ONE harness-internal probe command — the config's
     /// sibling `llama-fit-params.exe` with a printed projection or `--version`
-    /// — and return its stdout, `None` for any failure (spawn refused,
-    /// non-zero exit, timeout: the caller warns and falls down the ladder,
-    /// there is no invented number). The process runtime runs it through its
-    /// ONE gated control-command builder (hidden, kill-on-drop, scrubbed
+    /// — and report the attempt class ([`ProbeOutcome`]) instead of an
+    /// erased failure: only a timeout is retryable, and the retry policy
+    /// lives in the scheduler. A refused or failed attempt stays terminal
+    /// here (the process runtime names it with its own warn); the caller
+    /// falls down the ladder on the final outcome, there is no invented
+    /// number. The process runtime runs it through its ONE gated
+    /// control-command builder (hidden, kill-on-drop, scrubbed
     /// environment — the one-gate discipline); it is NOT an engine
     /// spawn: no ticket, no port, no log file, nothing registered. Default
-    /// `None`: only the process runtime answers, so every mock is inert and
-    /// `cargo test` never execs a real `llama-fit-params.exe`.
+    /// [`ProbeOutcome::Failed`]: only the process runtime answers, so every
+    /// mock is inert and `cargo test` never execs a real
+    /// `llama-fit-params.exe`.
     async fn run_probe_command(
         &self,
         _program: &std::path::Path,
         _args: &[String],
         _timeout: std::time::Duration,
-    ) -> Option<String> {
-        None
+    ) -> ProbeOutcome {
+        ProbeOutcome::Failed
     }
 
     /// The engine's own snapshot as JSON

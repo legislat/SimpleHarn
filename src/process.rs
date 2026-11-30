@@ -1244,15 +1244,20 @@ impl EngineRuntime for ProcessRuntime {
         program: &std::path::Path,
         args: &[String],
         timeout: Duration,
-    ) -> Option<String> {
+    ) -> crate::engine::ProbeOutcome {
         // The fit probes ride the ONE control-command builder — hidden,
         // kill-on-drop, scrubbed to the OS baseline — never an engine spawn:
-        // no ticket, no port, nothing registered. Every failure path warns and
-        // answers `None`; the caller falls down the ladder, there is never an
-        // invented number.
+        // no ticket, no port, nothing registered. The attempt class answers
+        // back so the scheduler can retry a timeout once and never a real
+        // refusal. A refusal or a start failure warns HERE (terminal, named
+        // once); a timeout stays silent at this seam — the scheduler owns the
+        // timeout log because it owns the retry and knows the final outcome.
+        // There is never an invented number.
         match run_control_command_timeout(&program.to_string_lossy(), args, timeout).await {
             ControlOutcome::Ran(output) if output.status.success() => {
-                Some(String::from_utf8_lossy(&output.stdout).into_owned())
+                crate::engine::ProbeOutcome::Answered(
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                )
             }
             ControlOutcome::Ran(output) => {
                 tracing::warn!(
@@ -1260,7 +1265,7 @@ impl EngineRuntime for ProcessRuntime {
                     stderr = %excerpt(&output.stderr),
                     "fit probe command refused; the row keeps its declared/estimate ladder"
                 );
-                None
+                crate::engine::ProbeOutcome::Failed
             }
             ControlOutcome::Failed(error) => {
                 tracing::warn!(
@@ -1268,16 +1273,9 @@ impl EngineRuntime for ProcessRuntime {
                     error = %error,
                     "fit probe command could not start; the row keeps its declared/estimate ladder"
                 );
-                None
+                crate::engine::ProbeOutcome::Failed
             }
-            ControlOutcome::TimedOut => {
-                tracing::warn!(
-                    program = %program.display(),
-                    timeout_s = timeout.as_secs(),
-                    "fit probe timed out; the row keeps its declared/estimate ladder"
-                );
-                None
-            }
+            ControlOutcome::TimedOut => crate::engine::ProbeOutcome::TimedOut,
         }
     }
 
