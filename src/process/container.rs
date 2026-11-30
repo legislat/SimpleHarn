@@ -548,10 +548,11 @@ pub(crate) async fn docker_image_id(
     }
 }
 
-/// `wsl.exe … docker run --rm <image> <serve_cmd> --help`: the serve command's
-/// own CLI text, the capability word the ninfer dialect probe reads. No GPU,
-/// no port, no volume, no name — `--help` lands before the serve loop can
-/// touch the card, and `--rm` leaves nothing behind. stdout and stderr join
+/// `wsl.exe … docker run --rm --gpus all <image> <serve_cmd> --help`: the serve
+/// command's own CLI text, the capability word the ninfer dialect probe reads.
+/// The GPU runtime is enabled because the serve binary links CUDA at startup.
+/// No port, no volume, no name — `--help` lands before the serve loop allocates,
+/// and `--rm` leaves nothing behind. stdout and stderr join
 /// (the parser writes help to stdout, a docker-side failure to stderr): the
 /// probe asks only whether the text names a capacity flag, so a non-zero run
 /// whose text still names a flag is the image speaking and stays `Ok`; a
@@ -567,6 +568,8 @@ pub(crate) async fn docker_serve_help(
         "docker".to_string(),
         "run".to_string(),
         "--rm".to_string(),
+        "--gpus".to_string(),
+        "all".to_string(),
         image.to_string(),
         serve_cmd.to_string(),
         "--help".to_string(),
