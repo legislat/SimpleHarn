@@ -2888,7 +2888,8 @@ pub struct EngineReport {
 }
 
 /// The engine's own post-ready resident footprint (GiB): `weights ready | W
-/// GiB` plus the `runtime R` of the `capacity` line, both from the same
+/// GiB` plus the `runtime R` of the device line (the legacy single `capacity`
+/// line or the new split `rank N | ... startup free` line), both from the same
 /// `docker logs` stream as [`parse_startup_memory`]. The startup record
 /// predates the weight stream, so this is the same container speaking *after*
 /// it installed — per-engine and unaffected by other card residents (live
@@ -2901,8 +2902,9 @@ pub fn parse_resident_footprint(log: &str) -> Option<f64> {
 }
 
 /// `(resident, implied_total)` in GiB from the engine's own post-ready lines.
-/// The `runtime`/`free` figures are read ONLY from lines framing a `capacity`
-/// record — elsewhere in the log the word `runtime` may ride host memory
+/// The `runtime`/`free` figures are read ONLY from lines framing a device
+/// record — a `capacity` line (legacy fork) or a `rank N | ... startup free`
+/// line (new engine) — elsewhere in the log the word `runtime` may ride host memory
 /// lines, and host RAM must never reach a VRAM booking (review M-1). Fails
 /// (`None`) unless every figure is finite, weights and runtime are positive,
 /// free is non-negative, and `W + R <= W + R + F`.
@@ -2920,12 +2922,22 @@ fn resident_figures(log: &str) -> Option<(f64, f64)> {
         .then_some((resident, total))
 }
 
-/// The `runtime R GiB` and `free F GiB` figures of the LAST `capacity` line —
+/// The `runtime R GiB` and `free F GiB` figures of the LAST device line —
 /// the engine's only post-ready device statement, anchored there on purpose.
+/// Two shapes carry the figures: the legacy single `capacity` line, and the
+/// new engine's split `rank N | node N device N | ... | runtime R GiB |
+/// startup free F GiB` line. The rank anchor needs `startup free`, not the
+/// word `device`: the engine also prints a host line that says `rank` and
+/// `device` for host RAM (`context | device 15.0 GiB across 1 rank | host
+/// 9.46 GiB ...`), and host RAM must never reach a VRAM booking. The anchor
+/// is the device wording, never the word `runtime` alone: a host line saying
+/// `runtime`/`free` stays inert.
 fn capacity_runtime_free(log: &str) -> Option<(f64, f64)> {
     log.lines()
         .rev()
-        .filter(|line| line.contains("capacity"))
+        .filter(|line| {
+            line.contains("capacity") || (line.contains("rank ") && line.contains("startup free"))
+        })
         .find_map(|line| {
             let runtime = gib_in_line(line, "runtime")?;
             let free = gib_in_line(line, "free")?;
@@ -3211,6 +3223,77 @@ mod startup_tests {
         assert!((report.required_to_free_gb - 28.0).abs() < 1e-6);
     }
 
+    /// The new engine splits the post-ready device statement: `weights
+    /// ready` on one line, then a `capacity` line without the figures, then
+    /// a `rank N | ... device` line carrying `runtime` and `startup free`.
+    /// The figures ride the rank line, so that line is the anchor; this
+    /// vector books nothing on a parser that only reads the `capacity` line.
+    #[test]
+    fn the_new_split_rank_line_books_weights_plus_runtime() {
+        let log = "2026-11-30 09:12:01.000  INFO  weights ready | 20.5 GiB | 3.5s | 5.78 GiB/s\n\
+            2026-11-30 09:12:02.000  INFO  capacity | kv fp8 | linear state fp32 | 1 ranks | 1 active lanes\n\
+            2026-11-30 09:12:02.000  INFO  rank 0 | node 0 device 0 | budget 69.7 GiB | runtime 16.1 GiB | startup free 33.1 GiB\n";
+        let resident = parse_resident_footprint(log).expect("the split rank line books");
+        assert!((resident - 36.6).abs() < 1e-6, "resident was {resident}");
+        let report = parse_startup_memory(log).expect("the split triple books alone");
+        assert!(
+            (report.required_to_free_gb - 36.6).abs() < 1e-6,
+            "booking was {}",
+            report.required_to_free_gb
+        );
+        assert!(
+            (report.total_device_memory_bytes as f64 / GIB - 69.7).abs() < 1e-6,
+            "total {}",
+            report.total_device_memory_bytes
+        );
+        assert!(
+            (report.available_after_startup_bytes as f64 / GIB - 33.1).abs() < 1e-6,
+            "available {}",
+            report.available_after_startup_bytes
+        );
+    }
+
+    /// Review M-1 on the real log: the host line the new engine prints beside
+    /// the rank line (2026-11-30 15GiB container log, line 82) says `rank`
+    /// AND `device` about HOST memory. Inject the device words and figures
+    /// into it and it must still book nothing: `startup free` is what marks a
+    /// device line. A parser anchored on `rank` + `device` books this host
+    /// 9.46 GiB as VRAM the day the engine adds the word `runtime`.
+    #[test]
+    fn the_host_context_line_with_rank_and_device_never_books() {
+        let log = "2026-11-30 19:32:57.487  INFO  weights ready | 20.5 GiB | 3.5s | 5.78 GiB/s\n\
+            2026-11-30 19:33:11.911  INFO  capacity | kv fp8 | linear state fp32 | 1 ranks | 1 active lanes\n\
+            2026-11-30 19:33:11.911  INFO  context | device 15.0 GiB across 1 rank | host 9.46 GiB | runtime host 9.46 GiB | free 40.0 GiB | KV ~457,357 tokens | ~1.7 x 262144-token contexts\n";
+        assert_eq!(parse_resident_footprint(log), None);
+        assert_eq!(parse_startup_memory(log), None);
+    }
+
+    /// New-shape half pairs stay inert: the rank line needs both figures, and
+    /// `weights ready` is still required beside it. The legacy pair test above
+    /// covers only the `capacity` shape.
+    #[test]
+    fn incomplete_new_shape_lines_book_nothing() {
+        let weights =
+            "2026-11-30 09:12:01.000  INFO  weights ready | 20.5 GiB | 3.5s | 5.78 GiB/s\n";
+        let rank_no_free = "2026-11-30 09:12:02.000  INFO  rank 0 | node 0 device 0 | budget 69.7 GiB | runtime 16.1 GiB | startup free pending\n";
+        let rank_no_runtime = "2026-11-30 09:12:02.000  INFO  rank 0 | node 0 device 0 | budget 69.7 GiB | startup free 33.1 GiB\n";
+        let rank_complete = "2026-11-30 09:12:02.000  INFO  rank 0 | node 0 device 0 | budget 69.7 GiB | runtime 16.1 GiB | startup free 33.1 GiB\n";
+
+        // Runtime with no free figure: the anchor matches, the figure is absent.
+        let log = format!("{weights}{rank_no_free}");
+        assert_eq!(parse_resident_footprint(&log), None);
+        assert_eq!(parse_startup_memory(&log), None);
+
+        // Free with no runtime figure: the same refusal, other figure missing.
+        let log = format!("{weights}{rank_no_runtime}");
+        assert_eq!(parse_resident_footprint(&log), None);
+        assert_eq!(parse_startup_memory(&log), None);
+
+        // Both device figures with no weights line: no resident, no booking.
+        assert_eq!(parse_resident_footprint(rank_complete), None);
+        assert_eq!(parse_startup_memory(rank_complete), None);
+    }
+
     /// Review M-2 (live proof): the shipped builds route the startup JSON to
     /// `--request-log-jsonl`, invisible to `docker logs` — the post-ready
     /// triple alone must book, with the total implied by the engine's own
@@ -3229,11 +3312,14 @@ mod startup_tests {
             report.total_device_memory_bytes
         );
 
-        // A `runtime` word outside any `capacity` line contributes nothing,
-        // and no complete triple means no report at all (fallback stays
+        // A `runtime` word outside any device line contributes nothing, even
+        // when the same host line also says `free` with a parseable figure:
+        // the anchor is the device wording, not the words themselves. No
+        // complete device pair means no report at all (fallback stays
         // labelled total_diff, never a silent zero).
         let host_words = "INFO weights ready | 27.5 GiB\n\
-            WARNING runtime host cache budget | 8.00 GiB total\n";
+            WARNING runtime host cache budget | 8.00 GiB total\n\
+            WARNING host KV runtime arena | free 8.00 GiB pool total\n";
         assert_eq!(parse_resident_footprint(host_words), None);
         assert_eq!(parse_startup_memory(host_words), None);
     }

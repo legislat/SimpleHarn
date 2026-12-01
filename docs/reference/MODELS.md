@@ -705,8 +705,15 @@ container logs (`json-file`; defaults 25 MiB x 5, set the keys
 change them). It also carries your profile,
 key, and serve args. The engine logs a JSON memory summary at startup into
 the container log. The harness reads it from the container's own logs and
-books it as the `engine_report` measured figure. A container that never
-logs one is measured from free memory instead and labelled `total_diff`:
+books it as the `engine_report` measured figure. The booking takes the
+larger figure: the startup reserve, or the post-ready resident. After the
+weights land, the new engine writes a `weights ready | W GiB` line plus a
+split device line: `rank N | node N device N | budget B GiB | runtime R GiB
+| startup free F GiB`. The legacy fork writes one `capacity` line that
+carries `runtime` and `free`. The harness books the weights plus the runtime
+(W + R) from either shape. A host line that merely says `runtime` never
+feeds a VRAM booking. A container that never logs one is measured from free
+memory instead and labelled `total_diff`:
 shown, never booked. The client then waits for `/health` 200 and then for
 `/v1/models` 200. The harness
 manages every ninfer model the catalog carries. It never registers or
@@ -747,6 +754,12 @@ harness never guesses which one a row needs; it asks the image.
   and the proxy cold load a request triggers. Booting the harness still
   starts nothing. `preflight_spec` stays pure and still refuses before any
   eviction.
+- The new-dialect engine writes its post-ready figures on a split device
+  line: `rank N | ... | runtime R GiB | startup free F GiB`, beside a
+  `weights ready | W GiB` line. The legacy fork keeps both figures on one
+  `capacity` line. The booked source is the `rank` device line (new engine)
+  or the `capacity` device line (legacy fork). The harness books W + R from
+  either shape. A host line with the same words stays inert.
 
 A new-dialect row must declare `ninfer_context_capacity` (see the key
 table). Its launch renders `--max-context` from the profile and
