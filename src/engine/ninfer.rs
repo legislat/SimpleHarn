@@ -1110,7 +1110,7 @@ enum DialectState {
 /// The process-wide ninfer capacity-dialect cache, shared by pointer between
 /// the two load boundaries and the ninfer adapter (no global mutable state:
 /// boot builds one `Arc` and hands it to both). The boundary calls
-/// [`Self::ensure`] before every swap; the render calls [`Self::lookup`]. The
+/// [`Self::ensure`] before every swap; the render calls `Self::lookup`. The
 /// probe re-inspects the image ID on every ensure and re-runs `--help` only
 /// when the ID or the serve command changed, so a rebuilt tag re-probes and a
 /// stable tag never repeats a container start. Nothing here runs at boot.
