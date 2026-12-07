@@ -320,8 +320,12 @@ async fn named_proxy_on_an_ambiguous_gguf_alias_is_the_same_409_not_a_misdirecte
     );
 
     // A no-`model` request never resolves a name, so the twins cannot affect it.
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"filler"}"#).await;
-    assert_eq!(status, StatusCode::OK, "the unique model loads: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"filler"}"#).await;
+    assert_eq!(
+        (status, row["outcome"].as_str()),
+        (StatusCode::ACCEPTED, Some("loaded")),
+        "the unique model loads: {row}"
+    );
     let (status, body) = post_json(&work, "/v1/chat/completions", r#"{"messages":[]}"#).await;
     assert_eq!(status, StatusCode::OK, "no-model is unaffected: {body}");
 }
@@ -369,8 +373,9 @@ async fn a_name_contradicting_the_stem_is_dropped_at_scan_and_the_first_file_loa
 
     // The first file stays individually addressable by its stem, and the wrong
     // twin is gone rather than waiting behind a 409.
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"twin-work"}"#).await;
-    assert_eq!(status, StatusCode::OK, "the stem loads: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"twin-work"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the stem loads: {row}");
+    assert_eq!(row["outcome"], "loaded");
     assert_eq!(runtime.server_count(), 1, "exactly one engine");
     let (status, body) = post_json(&control, "/har/load", r#"{"model":"twin-aux"}"#).await;
     assert_eq!(
@@ -414,8 +419,13 @@ async fn colliding_gguf_file_names_are_409_on_the_alias_tier() {
     }
 
     // Each entry stays individually addressable by its own harness name.
-    let (status, reply) = post_json(&control, "/har/load", r#"{"model":"qwen3-big"}"#).await;
-    assert_eq!(status, StatusCode::OK, "a unique name still loads: {reply}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"qwen3-big"}"#).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "a unique name still loads: {row}"
+    );
+    assert_eq!(row["outcome"], "loaded");
 }
 
 #[tokio::test]
@@ -509,8 +519,9 @@ async fn retagging_one_loaded_aux_model_never_touches_the_other_aux_occupant() {
     );
     for name in ["aux1", "aux2"] {
         let body = format!(r#"{{"model":"{name}"}}"#);
-        let (status, body) = post_json(&control, "/har/load", &body).await;
-        assert_eq!(status, StatusCode::OK, "load {name}: {body}");
+        let (status, _, row) = load_to_terminal(&control, &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "load {name}: {row}");
+        assert_eq!(row["outcome"], "loaded", "load {name}: {row}");
     }
     assert_eq!(await_server_count(&runtime, 2).await, 2, "both slots serve");
 
@@ -583,8 +594,9 @@ async fn retagging_an_unloaded_aux_model_leaves_the_loaded_aux_occupant_alive() 
         ],
         &adapters,
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"aux1"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load aux1: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"aux1"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load aux1: {row}");
+    assert_eq!(row["outcome"], "loaded", "load aux1: {row}");
     assert_eq!(await_server_count(&runtime, 1).await, 1, "one occupant");
 
     let (_, loaded) = get_json(&control, "/har/status").await;
@@ -851,12 +863,13 @@ async fn an_unknown_key_warns_on_the_page_and_the_model_still_loads() {
         "the port policy hint must be exact: {body}"
     );
 
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"typo"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"typo"}"#).await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "a warning never unmakes a model: {body}"
+        StatusCode::ACCEPTED,
+        "a warning never unmakes a model: {row}"
     );
+    assert_eq!(row["outcome"], "loaded");
     assert_eq!(runtime.server_count(), 1);
 }
 

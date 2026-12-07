@@ -348,7 +348,11 @@ async fn actor_loop(mut state: ActorState, mut rx: mpsc::UnboundedReceiver<Actor
     state.apply_catalog(catalog, binary, &DriftStats::default());
     while let Some(msg) = rx.recv().await {
         match msg {
-            ActorMsg::Command { cmd, reply } => state.on_command(cmd, reply),
+            ActorMsg::Command {
+                cmd,
+                reply,
+                verdict,
+            } => state.on_command(cmd, reply, verdict),
             ActorMsg::CatalogLoaded {
                 catalog,
                 seq,
@@ -550,10 +554,20 @@ impl ActorState {
         }
     }
 
-    fn on_command(&mut self, cmd: Command, reply: Waiter) {
+    fn on_command(&mut self, cmd: Command, reply: Waiter, verdict: Option<Waiter>) {
+        // The early-decision waiter is a load-verdict channel: it rides `Swap`
+        // and `Restart` (which lands in the swap path), nothing else. One on
+        // another command is a caller bug; answering at the door keeps the
+        // actor from quietly dropping a waiter no job ever registered.
+        if verdict.is_some() && !matches!(cmd, Command::Swap { .. } | Command::Restart { .. }) {
+            let _ = reply.send(Err(SchedulerError::InvariantViolation {
+                reason: "early-decision waiter carried on a non-load command".to_string(),
+            }));
+            return;
+        }
         match cmd {
             Command::Swap { model, category } => {
-                self.on_swap(model, category, reply);
+                self.on_swap_verdict(model, category, reply, verdict);
                 self.publish();
             }
             Command::Cancel { job } => {
@@ -577,7 +591,7 @@ impl ActorState {
                 category,
                 port,
             } => {
-                self.on_restart(model, category, port, reply);
+                self.on_restart_verdict(model, category, port, reply, verdict);
                 self.publish();
             }
             Command::ReportDeadEngine {
@@ -764,7 +778,7 @@ impl ActorState {
 
     /// Terminal funnel: every exit path funnels through here exactly once.
     fn finish(&mut self, job_id: JobId, result: Result<Reply, SchedulerError>, note: &str) {
-        let (waiters, slot) = {
+        let (waiters, verdict_waiters, slot) = {
             let Some(job) = self.jobs.get_mut(&job_id) else {
                 return;
             };
@@ -778,7 +792,11 @@ impl ActorState {
                     job.error = Some(error.clone());
                 }
             }
-            (std::mem::take(&mut job.waiters), job.slot)
+            (
+                std::mem::take(&mut job.waiters),
+                std::mem::take(&mut job.verdict_waiters),
+                job.slot,
+            )
         };
         if let Some(job) = self.jobs.get_mut(&job_id) {
             for task in job.tasks.drain(..) {
@@ -786,6 +804,16 @@ impl ActorState {
             }
         }
         for waiter in waiters {
+            let _ = waiter.send(result.clone());
+        }
+        // The early-channel backstop: the admit and park decision points drain
+        // these when they answer, so anything still attached here belongs to a
+        // load that never reached a decision point — a named gate refusal, a
+        // supersede, a cancel. Answering it with the terminal outcome is what
+        // keeps the async contract honest: every early waiter gets exactly one
+        // answer, and a refused load answers with the same named blocker the
+        // synchronous contract returned inline.
+        for waiter in verdict_waiters {
             let _ = waiter.send(result.clone());
         }
         let owned = slot.filter(|&s| {
@@ -1251,6 +1279,9 @@ mod retention_tests {
             timings: JobTimings::default(),
             t0: Instant::now(),
             waiters: Vec::new(),
+            verdict_waiters: Vec::new(),
+            port: None,
+            serve_id: None,
             tasks: Vec::new(),
             spawned: None,
             readiness: None,

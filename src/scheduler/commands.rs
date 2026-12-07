@@ -65,9 +65,52 @@ impl ActorState {
         }
     }
 
+    /// Answer both halves of a load command with one outcome: the terminal
+    /// reply every caller holds, plus the early-decision waiter when the
+    /// command carried one (`/har/load`'s async contract). A send into a closed
+    /// channel is a no-op, so a client that hung up never cancels the load.
+    fn deliver_load(
+        reply: Waiter,
+        verdict: Option<Waiter>,
+        outcome: Result<Reply, SchedulerError>,
+    ) {
+        if let Some(verdict) = verdict {
+            let _ = verdict.send(match &outcome {
+                Ok(reply) => Ok(reply.clone()),
+                Err(error) => Err(error.clone()),
+            });
+        }
+        let _ = reply.send(outcome);
+    }
+
+    /// One accepted load on the early-decision channel: the job id the caller
+    /// polls, and whether it is queued behind other work or already in flight.
+    fn accepted(job: JobId, model: String, category: CategoryId, queued: bool) -> Reply {
+        Reply::Accepted {
+            job,
+            model,
+            category,
+            queued,
+        }
+    }
+
+    /// Test shim over [`Self::on_swap_verdict`] for the verdict-less call shape;
+    /// every production command path arrives through `on_command` with the
+    /// caller's verdict channel already decided.
+    #[cfg(test)]
     pub(super) fn on_swap(&mut self, model: String, category: CategoryId, reply: Waiter) {
+        self.on_swap_verdict(model, category, reply, None);
+    }
+
+    pub(super) fn on_swap_verdict(
+        &mut self,
+        model: String,
+        category: CategoryId,
+        reply: Waiter,
+        verdict: Option<Waiter>,
+    ) {
         let Some(entry) = self.catalog.iter().find(|m| m.name == model).cloned() else {
-            let _ = reply.send(Err(SchedulerError::UnknownModel(model)));
+            Self::deliver_load(reply, verdict, Err(SchedulerError::UnknownModel(model)));
             return;
         };
         let slots: Vec<usize> = self
@@ -78,9 +121,11 @@ impl ActorState {
             .map(|(i, _)| i)
             .collect();
         if slots.is_empty() {
-            let _ = reply.send(Err(Self::invariant_error(
-                "the category has at least one slot",
-            )));
+            Self::deliver_load(
+                reply,
+                verdict,
+                Err(Self::invariant_error("the category has at least one slot")),
+            );
             return;
         }
         // A4 fix: "already serving" matches name AND category.
@@ -110,12 +155,18 @@ impl ActorState {
                     // (contract on [`ActorState::install`]). The reply itself
                     // stays the current state: a load never waits on a probe.
                     let retry = occupant.serve_id.is_none().then(|| occupant.ticket.clone());
-                    let _ = reply.send(Ok(Reply::Already {
-                        model: occupant.model.clone(),
-                        category,
-                        port: occupant.port,
-                        serve_id: occupant.serve_id.clone(),
-                    }));
+                    // `Already` is a terminal answer on both channels: there is
+                    // nothing to poll, the serve is already up.
+                    Self::deliver_load(
+                        reply,
+                        verdict,
+                        Ok(Reply::Already {
+                            model: occupant.model.clone(),
+                            category,
+                            port: occupant.port,
+                            serve_id: occupant.serve_id.clone(),
+                        }),
+                    );
                     if let Some(ticket) = retry {
                         self.retry_serve_id(ticket);
                     }
@@ -130,6 +181,12 @@ impl ActorState {
                     if job.kind == JobKind::Load && job.model == model && !job.terminal {
                         if let Some(job) = self.jobs.get_mut(&job_id) {
                             job.waiters.push(reply);
+                        }
+                        // The repeat joins a load already in flight: the decision
+                        // point already happened, so the early answer is immediate.
+                        if let Some(verdict) = verdict {
+                            let _ =
+                                verdict.send(Ok(Self::accepted(job_id, model, category, false)));
                         }
                         return;
                     }
@@ -153,6 +210,11 @@ impl ActorState {
                     {
                         if let Some(job) = self.jobs.get_mut(&job_id) {
                             job.waiters.push(reply);
+                        }
+                        // Joining a parked row: the honest early answer is
+                        // `queued`, the same verdict the row itself got.
+                        if let Some(verdict) = verdict {
+                            let _ = verdict.send(Ok(Self::accepted(job_id, model, category, true)));
                         }
                         return;
                     }
@@ -179,7 +241,7 @@ impl ActorState {
                 })
             });
         match target {
-            Some(target) => self.begin_load(target, entry, vec![reply]),
+            Some(target) => self.begin_load_verdict(target, entry, vec![reply], verdict),
             None => {
                 // Every slot runs a job or parks a row: cancel the oldest, park
                 // this load. A slot whose queue place is free of any job
@@ -209,9 +271,11 @@ impl ActorState {
                         })
                     })
                 else {
-                    let _ = reply.send(Err(Self::invariant_error(
-                        "the category has at least one slot",
-                    )));
+                    Self::deliver_load(
+                        reply,
+                        verdict,
+                        Err(Self::invariant_error("the category has at least one slot")),
+                    );
                     return;
                 };
                 // The parked load gets its ledger row now, not when it starts: a
@@ -236,6 +300,12 @@ impl ActorState {
                 // it is a different id than `queued`, exactly as before.
                 if let Some(job_id) = self.slots[target].job.filter(|&j| j != queued) {
                     self.cancel_job(job_id, "superseded by a newer load");
+                }
+                // The park verdict is this command's decision point: the row is
+                // registered and queued behind the work holding the slot, and its
+                // receipt rides the ledger like every other load's.
+                if let Some(verdict) = verdict {
+                    let _ = verdict.send(Ok(Self::accepted(queued, model, category, true)));
                 }
             }
         }
@@ -272,15 +342,16 @@ impl ActorState {
     /// is indistinguishable from a restart of the very generation that died, and
     /// the reload proceeds; closing that corner needs port + generation identity,
     /// which the command does not carry.
-    pub(super) fn on_restart(
+    pub(super) fn on_restart_verdict(
         &mut self,
         model: String,
         category: CategoryId,
         failed_port: u16,
         reply: Waiter,
+        verdict: Option<Waiter>,
     ) {
         let Some(entry) = self.catalog.iter().find(|m| m.name == model).cloned() else {
-            let _ = reply.send(Err(SchedulerError::UnknownModel(model)));
+            Self::deliver_load(reply, verdict, Err(SchedulerError::UnknownModel(model)));
             return;
         };
         let slot = self.slots.iter().position(|s| {
@@ -291,9 +362,11 @@ impl ActorState {
         match slot {
             Some(slot) => {
                 let Some(occupant_port) = self.slots[slot].occupant.as_ref().map(|o| o.port) else {
-                    let _ = reply.send(Err(Self::invariant_error(
-                        "the matched slot has an occupant",
-                    )));
+                    Self::deliver_load(
+                        reply,
+                        verdict,
+                        Err(Self::invariant_error("the matched slot has an occupant")),
+                    );
                     return;
                 };
                 if occupant_port != failed_port {
@@ -306,14 +379,14 @@ impl ActorState {
                          retry already reloaded this model; answering the swap, not \
                          reaping the successor"
                     );
-                    self.on_swap(model, category, reply);
+                    self.on_swap_verdict(model, category, reply, verdict);
                 } else {
-                    self.begin_load(slot, entry, vec![reply]);
+                    self.begin_load_verdict(slot, entry, vec![reply], verdict);
                 }
             }
             None => {
                 // Already reaped (idle sweep) or never loaded: a plain load covers it.
-                self.on_swap(model, category, reply);
+                self.on_swap_verdict(model, category, reply, verdict);
             }
         }
     }
@@ -588,6 +661,11 @@ impl ActorState {
             timings: JobTimings::default(),
             t0: Instant::now(),
             waiters: Vec::new(),
+            // Only a load command registers early-decision waiters, and only the
+            // load registration carries them: an unload row never has one.
+            verdict_waiters: Vec::new(),
+            port: None,
+            serve_id: None,
             tasks: Vec::new(),
             spawned: None,
             readiness: None,

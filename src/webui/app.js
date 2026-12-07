@@ -698,8 +698,7 @@ function modelRow(status, model, category) {
         "button",
         {
           class: "sh-mini",
-          onclick: () =>
-            postJson("/har/load", { model: model.id }).catch(flashUnlessJobRefusal),
+          onclick: () => loadModel(model.id),
         },
         text("Load"),
       ),
@@ -1174,6 +1173,20 @@ async function flashUnlessJobRefusal(error) {
   const newest = [...jobs].reverse().find((job) => job.error);
   const shown = newest && (message.indexOf(newest.error) >= 0 || newest.error.indexOf(message) >= 0);
   if (!shown) flashError(error);
+}
+
+/// `POST /har/load` answers at the gate verdict, never with a terminal body:
+/// a 202 names the job the ledger now carries, and the outcome lands on it.
+/// One re-read after the accept shows the loading (or queued) row at once;
+/// the event stream, or its polling fallback, settles the terminal outcome.
+/// A refusal stays the named inline error `flashUnlessJobRefusal` knows.
+async function loadModel(modelId) {
+  try {
+    await postJson("/har/load", { model: modelId });
+    await refresh();
+  } catch (error) {
+    flashUnlessJobRefusal(error);
+  }
 }
 
 function render() {

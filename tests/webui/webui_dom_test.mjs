@@ -2011,6 +2011,20 @@ const driver = `
   render();
   const loadForFlash = rowButton("Load");
   check("the flash legs have a Load row to click", !!loadForFlash, findAll(document.getElementById("sh-main"), "button").map(textOf).join("|"));
+  // Under the async load contract, /har/load answers 202 at the verdict, so the
+  // page's Load click must settle by RE-READING the server (the accept names
+  // a job whose row arrives on the status stream), never by trusting the
+  // POST body as a terminal receipt. Falsifier: restore the old one-shot
+  // postJson(...).catch(...) and the counter below stops moving.
+  {
+    const beforeLoadAccept = globalThis.statusFetches;
+    if (loadForFlash) loadForFlash.dispatch("click", {});
+    await flush();
+    await flush();
+    check("accepted Load re-reads instead of assuming a terminal body",
+      globalThis.statusFetches > beforeLoadAccept && flashBox.hidden !== false,
+      beforeLoadAccept + " -> " + globalThis.statusFetches + " flash=" + JSON.stringify(flashText()));
+  }
   const flashDismiss = () => findAll(flashBox, "button").find((b) => String(" " + (b.attrs.class || "") + " ").indexOf(" sh-flash-x ") >= 0);
   globalThis.failNextPost = "banner leg";
   if (loadForFlash) loadForFlash.dispatch("click", {});

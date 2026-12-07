@@ -273,6 +273,8 @@ impl ActorState {
                     free_at_admit_gib: j.free_at_admit.map(|n| n.0),
                     observed_at_admit_gib: j.observed_at_admit,
                     gate_target_gib: j.gate_target,
+                    port: j.port,
+                    serve_id: j.serve_id.clone(),
                     victims_released: j.victims_released.clone(),
                     warnings: j.warnings.clone(),
                     is_fault: fault_of(j.terminal, j.kind, j.outcome.as_deref(), j.error.is_some()),

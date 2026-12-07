@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    ActorMsg, ActorState, AdmissionPath, Event, Job, JobId, JobKind, JobTimings, SchedulerError,
-    SwapState, Victim, Waiter,
+    ActorMsg, ActorState, AdmissionPath, Event, Job, JobId, JobKind, JobTimings, Reply,
+    SchedulerError, SwapState, Victim, Waiter,
 };
 
 /// The one fail arm of the invariant `let`-`else` guards in this file: name
@@ -91,9 +91,25 @@ impl ReleaseSamples {
 }
 
 impl ActorState {
-    /// The ordinary load path: register the row and arm it in one step.
+    /// Test shim over [`Self::begin_load_verdict`] for the verdict-less call
+    /// shape; every production arm comes through the swap path.
+    #[cfg(test)]
     pub(super) fn begin_load(&mut self, slot: usize, entry: ModelEntry, waiters: Vec<Waiter>) {
-        let job_id = self.register_queued_load(slot, &entry, waiters);
+        self.begin_load_verdict(slot, entry, waiters, None);
+    }
+
+    /// [`Self::begin_load`] with the early-decision waiter attached: the gate
+    /// answers it when it admits (before the spawn) or parks the load, and the
+    /// finish funnel's backstop answers it with the refusal when the gate
+    /// refused — every load command gets exactly one early answer.
+    pub(super) fn begin_load_verdict(
+        &mut self,
+        slot: usize,
+        entry: ModelEntry,
+        waiters: Vec<Waiter>,
+        verdict: Option<Waiter>,
+    ) {
+        let job_id = self.register_queued_load_verdict(slot, &entry, waiters, verdict);
         self.start_queued_load(job_id, slot, entry);
     }
 
@@ -116,6 +132,20 @@ impl ActorState {
         slot: usize,
         entry: &ModelEntry,
         waiters: Vec<Waiter>,
+    ) -> JobId {
+        self.register_queued_load_verdict(slot, entry, waiters, None)
+    }
+
+    /// [`Self::register_queued_load`] carrying an early-decision waiter onto the
+    /// row. A caller that parks through `on_swap` answers its waiter there and
+    /// registers with `None`; a caller that arms immediately hands the waiter to
+    /// the gate, which answers or lets the funnel's backstop answer.
+    pub(super) fn register_queued_load_verdict(
+        &mut self,
+        slot: usize,
+        entry: &ModelEntry,
+        waiters: Vec<Waiter>,
+        verdict: Option<Waiter>,
     ) -> JobId {
         let job_id = JobId(self.next_job);
         self.next_job += 1;
@@ -140,6 +170,7 @@ impl ActorState {
             timings: JobTimings::default(),
             t0: Instant::now(),
             waiters,
+            verdict_waiters: verdict.into_iter().collect(),
             tasks: Vec::new(),
             spawned: None,
             readiness: None,
@@ -154,6 +185,8 @@ impl ActorState {
             note: None,
             warnings: Vec::new(),
             slot: Some(slot),
+            port: None,
+            serve_id: None,
             cost: entry.cost,
             vram_gate: entry.vram_gate,
             load_timeout_s: entry.load_timeout_s,
@@ -1016,6 +1049,22 @@ impl ActorState {
             self.finish(job_id, Err(error), "launch refused");
             return;
         }
+        // The gate has decided yes and the launch is buildable: answer the async
+        // load's early channel here, before any eviction or spawn can still fail.
+        // A later failure rides the job row — the accepted caller already polls it.
+        let verdict_waiters = self
+            .jobs
+            .get_mut(&job_id)
+            .map(|job| std::mem::take(&mut job.verdict_waiters))
+            .unwrap_or_default();
+        for waiter in verdict_waiters {
+            let _ = waiter.send(Ok(Reply::Accepted {
+                job: job_id,
+                model: model.clone(),
+                category,
+                queued: false,
+            }));
+        }
         if !self.step(job_id, SwapState::Quiesce) || !self.step(job_id, SwapState::Dispose) {
             return;
         }
@@ -1328,6 +1377,20 @@ impl ActorState {
             .get(&job_id)
             .map(|job| job.model.clone())
             .unwrap_or_default();
+        // A park is a decision point too: the async load learns it is queued
+        // behind the in-flight bookings or the release in progress, while its row
+        // keeps the queue place it can be polled on.
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            let category = job.category;
+            for waiter in std::mem::take(&mut job.verdict_waiters) {
+                let _ = waiter.send(Ok(Reply::Accepted {
+                    job: job_id,
+                    model: model.clone(),
+                    category,
+                    queued: true,
+                }));
+            }
+        }
         let slot_index = self.slots.get(slot).map(|slot| slot.index).unwrap_or(slot);
         tracing::info!(
             %job_id,
@@ -1790,7 +1853,7 @@ impl ActorState {
     /// the witness attributes to a pid no harness slot owns. A driver with no
     /// per-process bytes invents no foreign hold: the bound stays at its
     /// floor and a wrong release attempt stays the accepted residual (the
-    /// DECISIONS 2026-11-06 row) — this figure refuses only what is provably
+    /// DECISIONS 2026-11-26 row) — this figure refuses only what is provably
     /// unreachable, never a feasible swap.
     fn never_releasable_holds(
         &self,

@@ -14,7 +14,9 @@ async fn proxy_forwards_with_model_rewrite_and_streams_the_response() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load: {row}");
+    assert_eq!(row["outcome"], "loaded");
     assert_eq!(runtime.server_count(), 1);
 
     let (status, body) = post_json(
@@ -374,8 +376,9 @@ async fn proxy_rewrites_each_occupant_to_its_own_engine_id() {
     );
     for name in ["alpha", "beta"] {
         let body = format!(r#"{{"model":"{name}"}}"#);
-        let (status, reply) = post_json(&control, "/har/load", &body).await;
-        assert_eq!(status, StatusCode::OK, "load {name}: {reply}");
+        let (status, _, row) = load_to_terminal(&control, &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "load {name}: {row}");
+        assert_eq!(row["outcome"], "loaded", "load {name}: {row}");
     }
     assert_eq!(runtime.server_count(), 2, "both occupants serve");
 
@@ -404,11 +407,16 @@ async fn a_silent_engine_falls_back_to_the_harness_name_on_the_wire() {
         AppConfig::default(),
         &[("quiet", "mock-nodiscovery", CategoryId::Work, Some(4.0))],
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"quiet"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"quiet"}"#).await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "a silent engine still loads: {body}"
+        StatusCode::ACCEPTED,
+        "a silent engine still loads: {row}"
+    );
+    assert_eq!(row["outcome"], "loaded");
+    assert!(
+        row["port"].is_number(),
+        "the receipt port rides the row even without a discovered id: {row}"
     );
 
     let (status, reply) = post_json(
@@ -436,12 +444,13 @@ async fn crash_retry_re_resolves_by_name_after_the_id_rewrite() {
         AppConfig::default(),
         &[("qwen3", "mock-dies-once", CategoryId::Work, Some(4.0))],
     );
-    let (load_status, load_body) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (load_status, _, load_row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
     assert_eq!(
         load_status,
-        StatusCode::OK,
-        "the first load must succeed before anything is killed: {load_body}"
+        StatusCode::ACCEPTED,
+        "the first load must succeed before anything is killed: {load_row}"
     );
+    assert_eq!(load_row["outcome"], "loaded");
     assert_eq!(runtime.spawn_count(), 1, "one engine started");
     let (_, loaded) = get_json(&control, "/har/status").await;
     let port = u16::try_from(
@@ -504,12 +513,13 @@ async fn crash_retry_re_sends_the_successor_discovered_id() {
         &[("qwen3", "mock-dies-once", CategoryId::Work, Some(4.0))],
         &adapters,
     );
-    let (load_status, load_body) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (load_status, _, load_row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
     assert_eq!(
         load_status,
-        StatusCode::OK,
-        "the first load must succeed before anything is killed: {load_body}"
+        StatusCode::ACCEPTED,
+        "the first load must succeed before anything is killed: {load_row}"
     );
+    assert_eq!(load_row["outcome"], "loaded");
     assert_eq!(runtime.spawn_count(), 1, "one engine started");
     let (_, loaded) = get_json(&control, "/har/status").await;
     let port = u16::try_from(
@@ -567,12 +577,13 @@ async fn crash_retry_falls_back_to_the_harness_name_when_the_successor_is_silent
         &[("qwen3", "mock-dies-once", CategoryId::Work, Some(4.0))],
         &adapters,
     );
-    let (load_status, load_body) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (load_status, _, load_row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
     assert_eq!(
         load_status,
-        StatusCode::OK,
-        "a silent-later engine loads fine now: {load_body}"
+        StatusCode::ACCEPTED,
+        "a silent-later engine loads fine now: {load_row}"
     );
+    assert_eq!(load_row["outcome"], "loaded");
     assert_eq!(runtime.spawn_count(), 1, "one engine started");
     let (_, loaded) = get_json(&control, "/har/status").await;
     let port = u16::try_from(
@@ -616,7 +627,9 @@ async fn no_model_fallback_serves_the_loaded_occupant() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load qwen3: {row}");
+    assert_eq!(row["outcome"], "loaded");
 
     let (status, body) = post_json(&work, "/v1/chat/completions", r#"{"messages":[]}"#).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
@@ -716,7 +729,9 @@ async fn admission_refusal_via_proxy_is_503_with_numbers() {
             ("big-b", "mock", CategoryId::Rp, Some(50.0)),
         ],
     );
-    post_json(&control, "/har/load", r#"{"model":"big-a"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"big-a"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load big-a: {row}");
+    assert_eq!(row["outcome"], "loaded");
 
     let (status, body) = post_json(&rp, "/v1/chat/completions", r#"{"model":"big-b"}"#).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body: {body}");
@@ -747,8 +762,20 @@ async fn last_error_is_the_newest_failed_load_and_survives_unrelated_success() {
         ],
     );
 
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"bad"}"#).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "body: {body}");
+    // The gate admits; the never-ready engine fails on the row, where the
+    // refusal now lands (the POST answers at the verdict, not at readiness).
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"bad"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "body: {accept}");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(row["outcome"], "failed", "{row}");
+    assert!(
+        row["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("engine failed to become ready"),
+        "the named engine failure rides the row: {row}"
+    );
     let (_, doc) = get_json(&control, "/har/status").await;
     let first = doc["last_error"].as_str().unwrap_or_default().to_string();
     assert!(
@@ -756,8 +783,11 @@ async fn last_error_is_the_newest_failed_load_and_survives_unrelated_success() {
         "the failed load pins last_error: {first}"
     );
 
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"bad2"}"#).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "second genuine failure");
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"bad2"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "second genuine failure");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(row["outcome"], "failed", "{row}");
     let (_, doc) = get_json(&control, "/har/status").await;
     let newest = doc["last_error"].as_str().unwrap_or_default();
     assert!(
@@ -765,8 +795,9 @@ async fn last_error_is_the_newest_failed_load_and_survives_unrelated_success() {
         "newest failure wins: {newest}"
     );
 
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"good"}"#).await;
-    assert_eq!(status, StatusCode::OK, "the good model loads");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"good"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the good model loads");
+    assert_eq!(row["outcome"], "loaded");
     let (_, doc) = get_json(&control, "/har/status").await;
     assert!(
         doc["last_error"]
@@ -872,8 +903,9 @@ async fn a_confirmed_release_lands_the_estimate_and_a_place_on_the_next_refusal(
     // confirmation) — that confirmation is the measured release the median runs
     // on. Falsifier: never feed the ring in the `Released(Ok)` arm and the
     // estimate leg at the end goes red.
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"rel"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load rel: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"rel"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load rel: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let (status, body) = post_json(&control, "/har/unload", r#"{"model":"rel"}"#).await;
     assert_eq!(status, StatusCode::OK, "unload accepted: {body}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -896,10 +928,11 @@ async fn a_confirmed_release_lands_the_estimate_and_a_place_on_the_next_refusal(
     }
 
     // Leg 2: one AUX occupant booked, one AUX load in flight and never ready.
-    // Its POST parks on the load's reply (readiness never lands), so it runs on
-    // a task while the refusal is judged.
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"aux-a"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load aux-a: {body}");
+    // Its POST answers at the admit verdict while readiness never lands, so
+    // the ledger poll below proves the booking before the refusal is judged.
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"aux-a"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load aux-a: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let slow_post = {
         let control = control.clone();
         tokio::spawn(
@@ -969,14 +1002,26 @@ async fn a_confirmed_release_lands_the_estimate_and_a_place_on_the_next_refusal(
     );
 
     // Teardown honestly: cancelling the never-ready swap releases its engine
-    // and resolves the parked POST (409 cancelled) before the test ends.
+    // and terminalizes its row cancelled before the test ends; its POST had
+    // already answered at the admit verdict.
     let (status, body) = post_json(&control, "/har/unload", r#"{"model":"aux-slow"}"#).await;
     assert_eq!(status, StatusCode::OK, "cancel accepted: {body}");
-    let (slow_status, slow_body) = slow_post.await.expect("slow task joined");
+    let (slow_status, slow_accept) = slow_post.await.expect("slow task joined");
     assert_eq!(
         slow_status,
-        StatusCode::CONFLICT,
-        "the cancelled swap answers conflict, not a receipt: {slow_body}"
+        StatusCode::ACCEPTED,
+        "the load answered at its verdict, not at its end: {slow_accept}"
+    );
+    let slow_job = slow_accept["job"]
+        .as_u64()
+        .expect("the accept names its job");
+    let slow_row = await_job(&control, slow_job).await;
+    assert!(
+        slow_row["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cancelled"),
+        "the cancelled swap terminalizes its row cancelled: {slow_row}"
     );
 }
 
@@ -1000,8 +1045,9 @@ async fn a_gate_short_load_waits_at_the_api_behind_an_in_flight_booking_and_admi
             ("aux-over", "mock", CategoryId::Aux, Some(20.0)),
         ],
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"aux-a"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load aux-a: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"aux-a"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load aux-a: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let slow_post = {
         let control = control.clone();
         tokio::spawn(
@@ -1026,8 +1072,9 @@ async fn a_gate_short_load_waits_at_the_api_behind_an_in_flight_booking_and_admi
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
-    // The deficit is paper-only, so this POST parks: the row rides the ledger
-    // alive, which a named refusal never leaves behind.
+    // The deficit is paper-only, so the gate parks this load: the POST answers
+    // queued at the park verdict and the row rides the ledger alive, which a
+    // named refusal never leaves behind.
     let over_post = {
         let control = control.clone();
         tokio::spawn(
@@ -1056,28 +1103,43 @@ async fn a_gate_short_load_waits_at_the_api_behind_an_in_flight_booking_and_admi
     // funnel re-gates the waiting row, and the fresh gate sees the card free.
     let (status, body) = post_json(&control, "/har/unload", r#"{"model":"aux-slow"}"#).await;
     assert_eq!(status, StatusCode::OK, "cancel accepted: {body}");
-    let (over_status, over_body) =
-        tokio::time::timeout(std::time::Duration::from_secs(30), over_post)
-            .await
-            .expect("the parked load must admit once the booking ahead terminalizes")
-            .expect("over task joined");
+    let (over_status, over_body) = over_post.await.expect("over task joined");
     assert_eq!(
         over_status,
-        StatusCode::OK,
-        "the wait ends loaded: {over_body}"
+        StatusCode::ACCEPTED,
+        "the parked load answers queued at its verdict: {over_body}"
     );
     assert_eq!(
-        over_body["status"], "loaded",
-        "receipt shape kept: {over_body}"
+        over_body["status"], "queued",
+        "park verdict shape: {over_body}"
+    );
+    let over_job = over_body["job"].as_u64().expect("the accept names its job");
+    // The parked load must admit once the booking ahead terminalizes.
+    let over_row = await_job(&control, over_job).await;
+    assert_eq!(
+        over_row["outcome"], "loaded",
+        "the wait ends loaded: {over_row}"
     );
 
     // Teardown honestly: cancelling the never-ready swap releases its engine
-    // and resolves the parked POST (409 cancelled) before the test ends.
-    let (slow_status, slow_body) = slow_post.await.expect("slow task joined");
+    // and terminalizes its row cancelled before the test ends; its POST had
+    // already answered at the admit verdict.
+    let (slow_status, slow_accept) = slow_post.await.expect("slow task joined");
     assert_eq!(
         slow_status,
-        StatusCode::CONFLICT,
-        "the cancelled swap answers conflict, not a receipt: {slow_body}"
+        StatusCode::ACCEPTED,
+        "the load answered at its verdict, not at its end: {slow_accept}"
+    );
+    let slow_job = slow_accept["job"]
+        .as_u64()
+        .expect("the accept names its job");
+    let slow_row = await_job(&control, slow_job).await;
+    assert!(
+        slow_row["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cancelled"),
+        "the cancelled swap terminalizes its row cancelled: {slow_row}"
     );
 }
 
@@ -1105,8 +1167,9 @@ async fn the_wire_reports_an_evicted_victims_row_not_serving_once_the_release_la
         ],
         &adapters,
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"aux30"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load aux30: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"aux30"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load aux30: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let (_, loaded) = get_json(&control, "/har/status").await;
     let aux_port = u16::try_from(
         loaded["slots"]
@@ -1154,11 +1217,17 @@ async fn the_wire_reports_an_evicted_victims_row_not_serving_once_the_release_la
 
     // Land the held release: the commit point for BOTH surfaces at once.
     runtime.release_held_kills();
-    let (status, body) = evicting.await.expect("evict task joined");
+    let (status, accept) = evicting.await.expect("evict task joined");
     assert_eq!(
         status,
-        StatusCode::OK,
-        "the eviction admits after the release: {body}"
+        StatusCode::ACCEPTED,
+        "the eviction admits at the verdict, with the release plan made: {accept}"
+    );
+    let accepted_job = accept["job"].as_u64().expect("the accept names its job");
+    let incoming = await_job(&control, accepted_job).await;
+    assert_eq!(
+        incoming["outcome"], "loaded",
+        "the eviction completes after the release: {incoming}"
     );
 
     let (_, jobs) = get_json(&control, "/har/jobs").await;
@@ -1254,8 +1323,9 @@ async fn genuine_upstream_error_is_surfaced_never_retried() {
         AppConfig::default(),
         &[("err-model", "mock-error", CategoryId::Work, Some(4.0))],
     );
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"err-model"}"#).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"err-model"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(row["outcome"], "loaded");
 
     let (status, _) = post_json(
         &work,
@@ -1287,8 +1357,9 @@ async fn no_model_fallback_with_fresh_instants_answers_200() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(row["outcome"], "loaded");
 
     let (status, body) = post_json(&work, "/v1/chat/completions", r#"{"messages":[]}"#).await;
     assert_eq!(
@@ -1324,8 +1395,9 @@ async fn no_model_fallback_prefers_the_most_recently_proxied_occupant() {
     );
     for name in ["newer", "older"] {
         let body = format!(r#"{{"model":"{name}"}}"#);
-        let (status, body) = post_json(&control, "/har/load", &body).await;
-        assert_eq!(status, StatusCode::OK, "load {name}: {body}");
+        let (status, _, row) = load_to_terminal(&control, &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "load {name}: {row}");
+        assert_eq!(row["outcome"], "loaded", "load {name}: {row}");
     }
     assert_eq!(runtime.server_count(), 2, "both occupants serve");
 
@@ -1417,8 +1489,9 @@ async fn dead_engine_connect_failure_restarts_exactly_once() {
         AppConfig::default(),
         &[("doomed", "mock-dies-once", CategoryId::Work, Some(4.0))],
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"doomed"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"doomed"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load: {row}");
+    assert_eq!(row["outcome"], "loaded");
     assert_eq!(runtime.spawn_count(), 1);
 
     let (_, loaded) = get_json(&control, "/har/status").await;

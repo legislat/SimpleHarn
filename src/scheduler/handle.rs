@@ -145,6 +145,23 @@ pub enum Reply {
         /// The engine's self-reported id (may rewrite differently).
         serve_id: Option<String>,
     },
+    /// The gate parked or started the load and handed its verdict: the load is
+    /// running, but the reply is not the receipt. The terminal outcome rides
+    /// the job ledger (`GET /har/jobs/{id}`), which also carries the receipt's
+    /// `port` and `serve_id` once the serve is installed. This is the async
+    /// `/har/load` contract; refusals never arrive here — they answer as
+    /// `Err` with the same named blocker the synchronous contract returned.
+    Accepted {
+        /// Job that owns the load; poll it to a terminal state.
+        job: JobId,
+        /// Harness name the load targets.
+        model: String,
+        /// Category the load targets.
+        category: CategoryId,
+        /// `true` = queued behind another load (parked intent); `false` =
+        /// the gate admitted it and the load is in flight.
+        queued: bool,
+    },
     /// The command was accepted with nothing further to report (cancel, reload).
     Done,
     /// An accepted unload command, reporting what the actor actually did at accept
@@ -215,6 +232,41 @@ impl SchedulerHandle {
             category,
         })
         .await
+    }
+
+    /// Loads `model` into `category` like [`SchedulerHandle::swap`], but answers
+    /// at the actor's decision point instead of at readiness: the reply is
+    /// [`Reply::Accepted`] once the load is admitted in flight or registered as
+    /// a queued intent, and the terminal receipt rides the job ledger. A
+    /// refusal still answers inline as `Err` with its named blocker — the same
+    /// envelope `swap` returns — so the caller never distinguishes "refused
+    /// early" from "refused late" by polling.
+    ///
+    /// # Errors
+    ///
+    /// [`SchedulerError`] variants as for [`SchedulerHandle::swap`]. A dropped
+    /// future never cancels the load: a reply into a closed channel is a no-op
+    /// and the actor continues.
+    pub async fn swap_verdict(
+        &self,
+        model: &str,
+        category: CategoryId,
+    ) -> Result<Reply, SchedulerError> {
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        let (tx, _rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::Command {
+                cmd: Command::Swap {
+                    model: model.to_string(),
+                    category,
+                },
+                reply: tx,
+                verdict: Some(verdict_tx),
+            })
+            .map_err(|_| SchedulerError::ActorGone)?;
+        // A closed verdict channel means the actor is gone before any decision
+        // point; a client abort simply stops selecting on `verdict_rx`.
+        verdict_rx.await.map_err(|_| SchedulerError::ActorGone)?
     }
 
     /// Cancels a job; cleanup completes (kill + release confirmation) before the slot
@@ -388,7 +440,11 @@ impl SchedulerHandle {
     async fn call(&self, cmd: Command) -> Result<Reply, SchedulerError> {
         let (tx, rx) = oneshot::channel();
         self.tx
-            .send(ActorMsg::Command { cmd, reply: tx })
+            .send(ActorMsg::Command {
+                cmd,
+                reply: tx,
+                verdict: None,
+            })
             .map_err(|_| SchedulerError::ActorGone)?;
         match rx.await {
             Ok(inner) => inner,

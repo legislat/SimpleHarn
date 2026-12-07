@@ -552,6 +552,25 @@ fn serving_slot(doc: &Value, model: &str) -> Value {
         .clone()
 }
 
+/// Polls `GET /har/jobs/{id}` until `terminal`, then returns the row. The
+/// `/har/load` POST answers at the admit verdict, so pins that read the live
+/// engine or the resident slot must first wait for the row to land.
+async fn await_job(app: &Router, job: u64) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, doc) = get_json(app, &format!("/har/jobs/{job}")).await;
+        assert_eq!(status, StatusCode::OK, "job {job} must be on the ledger");
+        let row = doc["job"].clone();
+        if row["terminal"].as_bool().unwrap_or(false) {
+            return row;
+        }
+        if Instant::now() >= deadline {
+            panic!("job {job} never reached a terminal state, last row: {row}");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test]
 async fn an_engine_that_dies_mid_stream_truncates_the_stream_and_stays_serving() {
     // The wire test for the documented gap: a death after the response head
@@ -561,8 +580,11 @@ async fn an_engine_that_dies_mid_stream_truncates_the_stream_and_stays_serving()
     // engine would otherwise see a second request and a restart would grow the
     // spawn count), and the same listener must keep serving afterwards.
     let (control, work, runtime, _dir) = wire_app("trickster", "wire-mid-death");
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"trickster"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load: {body}");
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"trickster"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load: {accept}");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(row["outcome"], "loaded", "{row}");
     let engine = runtime.only_engine();
 
     let response = send(
@@ -662,8 +684,11 @@ async fn a_client_that_drops_the_stream_mid_body_is_observed_by_the_engine() {
     // hang nor crash: the same listener serves a follow-up afterwards, and no
     // retry or restart happens anywhere.
     let (control, work, runtime, _dir) = wire_app("slowpoke", "wire-slow-stream");
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"slowpoke"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load: {body}");
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"slowpoke"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load: {accept}");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(row["outcome"], "loaded", "{row}");
     let engine = runtime.only_engine();
 
     let response = send(

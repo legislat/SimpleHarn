@@ -1246,7 +1246,7 @@ impl AppConfig {
         if !(self.vram_total_gb.is_finite() && self.vram_total_gb > 0.0) {
             errors.push(ConfigError::Invalid {
                 field: "vram_total_gb".to_string(),
-                reason: "must be a finite number greater than 0 (the ledger ceiling, Step 4): \
+                reason: "must be a finite number greater than 0 (the ledger ceiling): \
                          +inf admits the world onto one card and NaN makes every comparison \
                          false, refusing forever"
                     .to_string(),
@@ -1256,7 +1256,7 @@ impl AppConfig {
             errors.push(ConfigError::Invalid {
                 field: "vram_reserve_gb".to_string(),
                 reason: "must be a finite number greater than or equal to 0 (the headroom kept \
-                         unreachable by admission, Step 4 rule 2; 0 means no reserve, while a \
+                         unreachable by admission; 0 means no reserve, while a \
                          negative reserve makes the budget grow as more reserve is asked for)"
                     .to_string(),
             });
@@ -1275,7 +1275,7 @@ impl AppConfig {
             errors.push(ConfigError::Invalid {
                 field: "witness_tolerance_gb".to_string(),
                 reason: "must be a finite number greater than or equal to 0 (the witness \
-                         disagreement band, Step 4 rule 4; +inf makes the settle gate's \
+                         disagreement band; +inf makes the settle gate's \
                          `baseline + tolerance` test always true, deleting the pre-spawn \
                          physical check)"
                     .to_string(),
@@ -1327,7 +1327,7 @@ impl AppConfig {
             errors.push(ConfigError::Invalid {
                 field: "load_timeout_s".to_string(),
                 reason: format!(
-                    "must be 1..={MAX_TIMEOUT_S} (readiness deadline, Step 3): a zero deadline fails every \
+                    "must be 1..={MAX_TIMEOUT_S} (readiness deadline): a zero deadline fails every \
                      load instantly and one mistyped digit parks the job in `Loading` forever, \
                      holding its slot, port and VRAM"
                 ),

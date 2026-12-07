@@ -217,10 +217,16 @@ async fn load_flow_populates_jobs_and_status() {
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
 
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["status"], "loaded");
-    assert_eq!(body["receipt"]["model"], "qwen3");
+    let (status, accept, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "accept body: {accept}");
+    assert_eq!(accept["status"], "loading");
+    assert_eq!(accept["model"], "qwen3");
+    assert_eq!(row["outcome"], "loaded");
+    assert_eq!(row["model"], "qwen3");
+    assert!(
+        row["port"].is_number() && row["state"] == "Serving",
+        "the terminal row carries the receipt the inline body used to: {row}"
+    );
     assert_eq!(runtime.server_count(), 1);
 
     let (status, body) = get_json(&control, "/har/jobs").await;
@@ -258,7 +264,8 @@ async fn unload_bodies_are_strict() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (_, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(row["outcome"], "loaded", "the engine is loaded: {row}");
     assert_eq!(runtime.server_count(), 1, "one engine is loaded");
 
     // No category/model but a NON-EMPTY body: 400 (the object is unrecognized).
@@ -291,8 +298,8 @@ async fn unload_bodies_are_strict() {
     // Reload, then the scoped form: `{category: WORK}` must free ITS engine, not
     // merely answer 200. `await_server_count` polls because the reply arrives at job
     // START, not when the kill lands (see the helper's note).
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK);
+    let (_, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(row["outcome"], "loaded", "the engine is back: {row}");
     assert_eq!(
         runtime.server_count(),
         1,
@@ -352,8 +359,8 @@ async fn unload_reply_names_what_the_actor_actually_did() {
     );
     assert_eq!(runtime.server_count(), 0, "a no-op frees nothing");
 
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK);
+    let (_, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(row["outcome"], "loaded", "the engine is installed: {row}");
     assert_eq!(
         runtime.server_count(),
         1,
@@ -417,10 +424,20 @@ async fn unload_during_a_load_answers_cancelled_not_unloading() {
     assert_eq!(body["jobs_cancelled"], 1, "{body}");
 
     let (load_status, load_body) = loader.await.expect("the load task survives");
+    // The async contract answers this POST at the admit verdict, so it carries
+    // the 202 accept; the cancellation lands on the job the accept names.
     assert_eq!(
         load_status,
-        StatusCode::CONFLICT,
-        "the cancelled load must not report a loaded model: {load_body}"
+        StatusCode::ACCEPTED,
+        "the load was accepted before the cancel arrived: {load_body}"
+    );
+    assert_eq!(load_body["status"], "loading");
+    let job = load_body["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(
+        row["error"].as_str().unwrap_or_default(),
+        "cancelled: unloaded by request",
+        "the cancelled load must not report a loaded model: {row}"
     );
     assert_eq!(
         await_server_count(&runtime, 0).await,
@@ -441,8 +458,8 @@ async fn unload_body_with_both_model_and_category_is_refused() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    let (status, _) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK);
+    let (_, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(row["outcome"], "loaded", "a load happened: {row}");
     assert_eq!(runtime.server_count(), 1, "one engine is loaded");
 
     let (status, body) = post_json(
@@ -540,8 +557,8 @@ async fn the_job_ledger_names_the_admission_rung() {
         AppConfig::default(),
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
     );
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load: {body}");
+    let (status, _, _) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load accepted");
 
     let (_, jobs) = get_json(&control, "/har/jobs").await;
     let row = jobs["jobs"]

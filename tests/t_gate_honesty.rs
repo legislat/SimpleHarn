@@ -906,28 +906,37 @@ async fn g04_supersede_409_names_the_reason() {
     }
     let (status_b, body_b) = harness.load("auxA").await;
     let (status_a, body_a) = a.await.expect("load task");
-    assert_eq!(status_b, 200, "B must load cleanly: {body_b}");
-    if status_a == 409 {
-        let job = harness
-            .job_for("midA")
-            .await
-            .map(|job| job.to_string())
-            .unwrap_or_default();
-        let names_supersede = body_a.to_string().contains("supersed") || job.contains("supersed");
+    assert!(
+        status_b == 200 || status_b == 202,
+        "B must load cleanly: {body_b}"
+    );
+    assert!(
+        status_a == 200 || status_a == 202,
+        "A answers at its verdict (async contract), never faulted: {status_a} {body_a}"
+    );
+    // The verdict contract answers A before its engine lands, so a supersede
+    // can no longer surface as a socket 409: the ledger row is the surface
+    // that must name it. A row that ends cancelled without naming the
+    // supersede is the misattribution the finding describes.
+    let mut job = String::new();
+    for _ in 0..200 {
+        if let Some(row) = harness.job_for("midA").await {
+            job = row.to_string();
+            if row["terminal"] == true {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if job.contains("\"cancelled\"") {
         assert!(
-            names_supersede,
-            "CONFIRMED-g4: a supersede-shaped 409 naming neither body nor ledger reason — \
-             status alone cannot tell it from a port-holder clash. body={body_a} job={job}"
+            job.contains("supersed"),
+            "CONFIRMED-g4: a supersede-shaped cancel naming no reason in the ledger row — \
+             the row alone cannot tell it from a port-holder clash. body={body_a} job={job}"
         );
-        println!(
-            "G4 REFUTED: supersede 409 carries its reason in body/ledger, not just the status"
-        );
+        println!("G4 REFUTED: supersede cancel names its reason in the ledger row");
     } else {
-        assert!(
-            status_a == 200,
-            "A must be accepted or superseded, never faulted: {status_a} {body_a}"
-        );
-        println!("G4 SKIP: A completed (200) despite sighting — no supersede to classify");
+        println!("G4 SKIP: A's row completed despite sighting — no supersede to classify");
     }
 }
 
@@ -936,8 +945,8 @@ async fn g04_supersede_409_names_the_reason() {
 /// ADVERSARIAL-with-honest-SKIP. T9 claimed the in-flight attach path but never
 /// sighted an in-flight job; issuance is not overlap. Two gates make REFUTED
 /// mean the thing: the job must be SIGHTED non-terminal before the duplicates
-/// go out, AND the duplicates must return `loaded` receipts carrying the SAME
-/// job as the first post (review FINDINGS-FIXTRACK [3]) — the post-serving
+/// go out, AND the duplicates must answer 202 accepts carrying the SAME job id
+/// as the first post (review FINDINGS-FIXTRACK [3]) — the post-serving
 /// `already` path answers 200 with no job and must never satisfy the claim.
 #[tokio::test]
 #[ignore = "operator-gated via handoff/gate-honesty/RUN.md: real exe + models"]
@@ -971,14 +980,10 @@ async fn g05_attach_path_is_sighted_not_assumed() {
         load_rows, 1,
         "concurrent loads must collapse to one job row"
     );
-    // The attach proof: duplicates that joined the in-flight job answer
-    // `loaded` with that job's receipt; an `already` means the job served
-    // before the post landed — a path that proves nothing.
-    let job_of = |body: &Value| {
-        (body["status"] == "loaded")
-            .then(|| body["receipt"]["job"].clone())
-            .filter(|job| job != &Value::Null)
-    };
+    // The attach proof: accepts that joined the in-flight job name that job on
+    // the wire; an `already` (200, no job) means the job served before the
+    // post landed — a path that proves nothing.
+    let job_of = |body: &Value| (body["job"] != Value::Null).then(|| body["job"].clone());
     let attached = [sb.1, sc.1]
         .iter()
         .filter_map(job_of)
@@ -987,11 +992,11 @@ async fn g05_attach_path_is_sighted_not_assumed() {
     if !sighted || attached < 2 {
         println!(
             "G5 SKIP: sighted={sighted}, {attached}/2 duplicates proved the in-flight attach \
-             (same loaded receipt); an Already-only window cannot REFUTE FINDINGS-17 [5]"
+             (same accepted job); an Already-only window cannot REFUTE FINDINGS-17 [5]"
         );
         return;
     }
-    println!("G5 REFUTED: duplicates attached to the SAME loaded job, sighted in flight — 3 posts, 1 job row");
+    println!("G5 REFUTED: duplicates attached to the SAME accepted job, sighted in flight — 3 posts, 1 job row");
 }
 
 // ---------------------------------------------------------------- G6

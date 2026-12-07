@@ -21,8 +21,11 @@ async fn a_proxy_request_that_witnessed_its_engine_death_terminalizes_it() {
         ],
     );
     for model in ["rc02-doomed", "rc02-alive"] {
-        let (status, body) = post_control(&api, "/har/load", json!({ "model": model })).await;
-        assert_eq!(status, StatusCode::OK, "load {model}: {body}");
+        let (status, accept) = post_control(&api, "/har/load", json!({ "model": model })).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "load {model}: {accept}");
+        let job = accept["job"].as_u64().expect("the accept names its job");
+        let row = await_job(&api, job).await;
+        assert_eq!(row["outcome"], json!("loaded"), "load {model}: {row}");
     }
     assert_eq!(runtime.spawn_count(), 2, "exactly one engine per load");
     // Nothing listens on the planned engine ports: every forward refuses.
@@ -137,8 +140,11 @@ async fn an_engine_that_drops_the_connection_serves_502_but_stays_serving() {
         config,
         &[("rc02-closed", "engine: mock\ncategory: aux\nvram_gb: 3\n")],
     );
-    let (status, body) = post_control(&api, "/har/load", json!({ "model": "rc02-closed" })).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, accept) = post_control(&api, "/har/load", json!({ "model": "rc02-closed" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accept}");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&api, job).await;
+    assert_eq!(row["outcome"], json!("loaded"), "{row}");
     // The spawned engine's listener, established after the load. The port was
     // released only moments ago, so the bind is retried inside a short bounded
     // window: the kernel finishing with the dropped reservation socket, or a

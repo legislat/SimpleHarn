@@ -319,12 +319,12 @@ impl Harness {
         // `load_timeout_s.unwrap_or(cfg)`, whose default is 120 s (config/mod.rs:106) -
         // and a 23.5 GiB Q6_K off a spun-down F: must not lose the release gate to a
         // disk race. Truthful test-side budget: the
-        // 31B legs POST /har/load INLINE, so their ceiling is the shared http client's
-        // 300 s timeout above, not the 900 s product deadline nor the 600 s polls that
-        // follow them (those polls are status slack after the blocking POST returns);
-        // a miss under 300 s lands as a transport panic, not a typed EngineFailed.
-        // The 900 s still defuses the product's 120 s deadline, which was firing first.
-        // rp8 (7.6 GiB) rides the same deadline.
+        // 31B legs POST /har/load for its verdict (the async contract answers at
+        // admit), so readiness is bounded by the product deadline the 900 s
+        // defuses and by the 600 s wait_serving polls that follow the accept —
+        // not by the shared http client's 300 s timeout, which now only covers
+        // the verdict. The 900 s still defuses the product's 120 s deadline,
+        // which was firing first. rp8 (7.6 GiB) rides the same deadline.
         if big_work_gguf().exists() {
             yaml(
                 "work31",
@@ -544,10 +544,11 @@ impl Harness {
     }
 
     /// GET against the control listener.
-    /// POST on its own task. `/har/load` blocks until the engine is Serving, so a test
-    /// that awaits it inline can never observe a load *in progress* — which is exactly
-    /// how 8.1 became a normal unload in disguise and 9.3 never reached the in-flight
-    /// attach path (review, 2026-10-27).
+    /// POST on its own task. `/har/load` answers at the admit verdict, so an
+    /// inline await can still never observe a load *in progress* — the job row
+    /// and its polls are the progress surface. This is exactly how 8.1 became a
+    /// normal unload in disguise and 9.3 never reached the in-flight attach
+    /// path (review, 2026-10-27); both judge the row, not the socket.
     fn post_task(&self, url: &str, body: Value) -> tokio::task::JoinHandle<(u16, Value)> {
         let http = self.http.clone();
         let url = url.to_string();
@@ -851,7 +852,7 @@ async fn t02_single_load_unload_llama() {
     let (status, body) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "work06" }))
         .await;
-    assert_eq!(status, 200, "load: {body}");
+    assert!(status == 200 || status == 202, "load: {body}");
     assert!(harness.wait_serving("work06", 120).await, "slot Serving");
 
     // 2.3: chat on the owning listener -> 200 with a completion. `work06` is a WORK
@@ -910,7 +911,7 @@ async fn t03_same_slot_replacements() {
     let first = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "work06" }))
         .await;
-    assert_eq!(first.0, 200, "load: {:?}", first.1);
+    assert!(first.0 == 200 || first.0 == 202, "load: {:?}", first.1);
     assert!(harness.wait_serving("work06", 120).await);
     let pid_old = harness.status().await["slots"]
         .as_array()
@@ -926,7 +927,7 @@ async fn t03_same_slot_replacements() {
             json!({ "model": "work06b" }),
         )
         .await;
-    assert_eq!(second.0, 200, "load: {:?}", second.1);
+    assert!(second.0 == 200 || second.0 == 202, "load: {:?}", second.1);
     assert!(harness.wait_serving("work06b", 120).await);
     let port_new = harness.status().await["slots"]
         .as_array()
@@ -976,20 +977,29 @@ async fn t03_same_slot_replacements() {
         let (status_a, body_a) = ra.expect("load A task");
         let (status_b, body_b) = rb.expect("load B task");
         assert!(
-            status_a == 200 || status_a == 409,
-            "load A must be accepted or superseded, never faulted: {body_a}"
+            status_a == 200 || status_a == 202,
+            "load A must answer at its verdict, never faulted: {body_a}"
         );
-        // A 200 means the pair never actually overlapped: A finished between the
-        // sighting and B reaching the actor, so the scheduler took its ordinary
-        // same-slot replacement path and there was no supersede to observe. Retrying
-        // is the honest answer; banking that attempt as a pass would be the same drift
-        // that let the CSRF test assert 409 for years (review, 2026-10-27).
-        if status_a != 409 {
-            println!("T3 attempt {attempt}: A returned {status_a}, no supersede observed");
+        assert!(
+            status_b == 200 || status_b == 202,
+            "load B must answer at its verdict, never faulted: {body_b}"
+        );
+        // The accept does not wait on the engine, so the supersede is visible
+        // on the ledger, not on A's status: A's row ends `cancelled` only when
+        // B arrived while it still flew. If the pair never overlapped, A ended
+        // `loaded` and the scheduler took its ordinary same-slot replacement
+        // path with no supersede to observe. Retrying is the honest answer;
+        // banking that attempt as a pass would be the same drift that let the
+        // CSRF test assert 409 for years (review, 2026-10-27).
+        assert!(harness.wait_serving("work06b", 120).await, "B ends serving");
+        let job_a = harness.job_for("work06").await.expect("A is in the ledger");
+        if job_a["outcome"] != json!("cancelled") {
+            println!(
+                "T3 attempt {attempt}: A ended {:?}, no supersede observed",
+                job_a["outcome"]
+            );
             continue;
         }
-        assert_eq!(status_b, 200, "B displaced A, so B must win: {body_b}");
-        assert!(harness.wait_serving("work06b", 120).await, "B ends serving");
         superseded = true;
         break;
     }
@@ -1137,13 +1147,16 @@ async fn t06_eviction_matrix() {
         let (status, body) = harness
             .post(&format!("{CONTROL}/har/load"), json!({ "model": model }))
             .await;
-        assert_eq!(status, 200, "{model}: {body}");
+        assert!(status == 200 || status == 202, "{model}: {body}");
         assert!(harness.wait_serving(model, 600).await, "{model} Serving");
     }
     let (status, body) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "work31" }))
         .await;
-    assert_eq!(status, 200, "work31 must evict AUX and load: {body}");
+    assert!(
+        status == 200 || status == 202,
+        "work31 must evict AUX and load: {body}"
+    );
     assert!(harness.wait_serving("work31", 600).await);
 
     let status = harness.status().await;
@@ -1197,7 +1210,7 @@ async fn t07_admission_failure() {
         let (status, body) = harness
             .post(&format!("{CONTROL}/har/load"), json!({ "model": model }))
             .await;
-        assert_eq!(status, 200, "{model}: {body}");
+        assert!(status == 200 || status == 202, "{model}: {body}");
         assert!(harness.wait_serving(model, 600).await);
     }
     let (status, body) = harness
@@ -1220,7 +1233,10 @@ async fn t07_admission_failure() {
     let (status, body) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "aux31" }))
         .await;
-    assert_eq!(status, 200, "retry after freeing: {body}");
+    assert!(
+        status == 200 || status == 202,
+        "retry after freeing: {body}"
+    );
     println!("T7 PASS");
 }
 
@@ -1246,10 +1262,12 @@ async fn t08_cancel_during_load() {
         );
     }
 
-    // 8.1: load it and cancel WHILE IT IS STILL LOADING. The POST is on its own task
-    // because /har/load blocks until Serving: awaiting it inline means the engine
-    // already finished, and the "cancel" would be an ordinary unload wearing a
-    // cancel's clothes (review, 2026-10-27).
+    // 8.1: load it and cancel WHILE IT IS STILL LOADING. The POST answers at
+    // the admit verdict, so the cancel window is the job's own flight — proven
+    // by the in-flight row poll below, not by a blocked socket. The ledger pair
+    // at the end is the gate: a load that completed before the unload reached
+    // the actor records outcome "loaded" and fails those asserts (review,
+    // 2026-10-27).
     let load = harness.post_task(&format!("{CONTROL}/har/load"), json!({ "model": model }));
     let mut in_flight = false;
     for _ in 0..40 {
@@ -1273,16 +1291,12 @@ async fn t08_cancel_during_load() {
         .await;
     assert_eq!(status, 200, "unload mid-load = cancel");
     let (load_status, load_body) = load.await.expect("load task");
-    // Two values are reachable for this race: 409 when the cancel won (the waiter gets
-    // `SchedulerError::Cancelled`, mapped to Conflict -> 409 at src/api/mod.rs:183/:116),
-    // or 200 when the engine reached Serving between the sighting above and the unload
-    // reaching the actor. Any other status is the load failing for its own reason. This
-    // assert is not the gate - the 200 it tolerates is the defect - so the ledger pair
-    // below is what makes that case a FAIL.
-    assert!(
-        load_status == 200 || load_status == 409,
-        "the cancelled load must answer 409 (cancelled) or 200 (it completed before the \
-         unload reached the actor); no other status is reachable for this race: {load_body}"
+    // The async contract answers at the verdict; whether the cancel or the
+    // engine reached the finish line first is decided by the load row's own
+    // outcome below, never by the socket.
+    assert_eq!(
+        load_status, 202,
+        "the load answers at its verdict; the cancel is judged on the row: {load_body}"
     );
     assert!(harness.wait_empty(60).await, "slot empties after cancel");
     let cancelled = harness
@@ -1330,7 +1344,10 @@ async fn t08_cancel_during_load() {
     let (status, body) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": model }))
         .await;
-    assert_eq!(status, 200, "reload after cancel: {body}");
+    assert!(
+        status == 200 || status == 202,
+        "reload after cancel: {body}"
+    );
     assert!(harness.wait_serving(model, 600).await);
 
     assert_eq!(harness.llama_server_count(), 1, "no orphan engines");
@@ -1345,20 +1362,27 @@ async fn t09_concurrency() {
     serial_lock();
     let harness = Harness::spawn("t09").await;
 
-    // 9.3: duplicate /har/load x3 WHILE LOADING -> all accepted, one job. They must be
-    // issued together and awaited together: awaiting them one by one lets the first
-    // reach Serving, so #2 and #3 only ever see `Already` and the in-flight attach path
-    // under test is never reached — while `load_jobs == 1` passes anyway.
+    // 9.3: duplicate /har/load x3 WHILE LOADING -> all answer 202 and name the
+    // SAME job: the async verdict contract makes the in-flight attach directly
+    // observable (the pre-contract shape hid it behind identical 200 receipts
+    // that three sequential awaits would also fake). They are still issued and
+    // awaited together so no load can finish between the posts.
     let url = format!("{CONTROL}/har/load");
     let body = json!({ "model": "work06" });
     let a = harness.post_task(&url, body.clone());
     let b = harness.post_task(&url, body.clone());
     let c = harness.post_task(&url, body.clone());
     let (ra, rb, rc) = tokio::join!(a, b, c);
+    let mut accepted_jobs = Vec::new();
     for result in [ra, rb, rc] {
         let (status, body) = result.expect("load task");
-        assert_eq!(status, 200, "duplicate load: {body}");
+        assert_eq!(status, 202, "duplicate load: {body}");
+        accepted_jobs.push(body["job"].clone());
     }
+    assert!(
+        accepted_jobs.windows(2).all(|pair| pair[0] == pair[1]) && accepted_jobs[0].is_number(),
+        "identical in-flight loads share one job id: {accepted_jobs:?}"
+    );
     assert!(harness.wait_serving("work06", 120).await);
     let jobs = harness.get("/har/jobs").await;
     let load_jobs = jobs["jobs"]
@@ -1392,7 +1416,7 @@ async fn t10_crash_resilience() {
     let (status, _) = harness
         .post(&format!("{CONTROL}/har/load"), json!({ "model": "work06" }))
         .await;
-    assert_eq!(status, 200);
+    assert!(status == 200 || status == 202, "load for T10");
     assert!(harness.wait_serving("work06", 120).await);
     let (port_old, pid_old) = harness.engine_of("work06").await;
 
@@ -1460,7 +1484,7 @@ fn llama_server_count_global() -> usize {
 #[tokio::test]
 #[ignore = "operator-gated"]
 async fn t11_external_interplay() {
-    println!("T11 SKIP: adoption is scrapped in the harness (operator 2026-10-24); externals are a display list landing past v1.0 (Step 13).");
+    println!("T11 SKIP: adoption is scrapped in the harness (operator 2026-10-24); externals are a display list landing past v1.0.");
 }
 
 // ---------------------------------------------------------------- T12

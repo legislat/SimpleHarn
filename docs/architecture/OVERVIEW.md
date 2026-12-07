@@ -374,6 +374,8 @@ One harness process, one tokio runtime, plus OS-level children:
 - Control listener: `/har/status`, `/har/events` (SSE), `/har/jobs`,
   `/har/log`, `/har/models`, `POST /har/load`, `/har/unload`, `/har/rescan`,
   and the config write endpoints (full table in `docs/reference/API.md`).
+  `POST /har/load` answers at the gate verdict - `202 loading`/`queued` with
+  the `job` id on admit or park - and the receipt lands on the job row.
 - Request guards run in fixed order (DOCTRINE item 7): Host (400), cross-site
   Origin (403), and content-type (415) refusals precede the token check
   (`401`); only the

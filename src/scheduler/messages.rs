@@ -75,6 +75,11 @@ pub(super) enum ActorMsg {
     Command {
         cmd: Command,
         reply: Waiter,
+        /// Early-decision waiter for `/har/load`'s async contract: carried only
+        /// by commands whose answer is a load verdict (`Swap`, `Restart`), and
+        /// answered at the admit/park decision instead of at readiness. The
+        /// terminal receipt still rides `reply` and the job ledger.
+        verdict: Option<Waiter>,
     },
     /// The off-thread scan dispatched by [`Command::Reload`] finished; apply it
     /// with the same wholesale replace as the boot scan and resolve the queued

@@ -324,6 +324,25 @@ async fn get_control(api: &Arc<ApiState>, path: &str) -> (StatusCode, Value) {
     )
 }
 
+/// Polls `GET /har/jobs/{id}` until `terminal`, then returns the row. The
+/// `/har/load` POST answers at the admit verdict, so pins that read the load
+/// outcome must first wait for the row to land.
+async fn await_job(api: &Arc<ApiState>, job: u64) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (status, doc) = get_control(api, &format!("/har/jobs/{job}")).await;
+        assert_eq!(status, StatusCode::OK, "job {job} must be on the ledger");
+        let row = doc["job"].clone();
+        if row["terminal"].as_bool().unwrap_or(false) {
+            return row;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("job {job} never reached a terminal state, last row: {row}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 async fn post_aux_chat(api: &Arc<ApiState>, payload: Value) -> (StatusCode, Value) {
     let response = category_router(Arc::clone(api), CategoryId::Aux)
         .oneshot(

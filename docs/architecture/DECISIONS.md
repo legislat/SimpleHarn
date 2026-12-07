@@ -827,3 +827,22 @@ references still resolve. Every entry carries one status prefix:
   nothing and `cost: exact` is refused." Detail in
   `docs/reference/MODELS.md` "Foreign engines" | 2026-11-30 | operator task
   TASK-FOREIGN-ENGINE
+- **Implemented** Basalt v0.7.0 slot key (operator go 2026-12-06): the Basalt row
+  knob `basalt_parallel` renders the v0.7.0 model-entry key `max-running`; the
+  harness always writes the slot count, defaults it to `1`, and admits only
+  `1..=8`. `--max-running` is harness-forced, and `--parallel` stays refused as a
+  removed upstream flag. Detail in `docs/reference/MODELS.md` "Basalt engines" |
+  2026-12-06 | operator go on the v0.7.0 verification
+- **Implemented** Async load verdict (operator task TASK-HAR-LOAD-CONTRACT):
+  `POST /har/load` answers at the gate verdict, not at readiness; admit and park
+  answer `202` with `status` `loading`/`queued` and the `job` id; a repeat of an
+  in-flight load names the same id; an already-serving model keeps `200`; named
+  refusals answer inline in the unchanged envelope; the receipt, with the install
+  `port` and `serve_id` where present, rides the job row; no endpoint is added;
+  the `/v1/*` proxy load stays synchronous. The row carries the stability
+  split of the 2026-11-30 operator ruling: `/v1/*` is the stable
+  compatibility promise; `/har/*` is operator-facing and may change in a
+  minor with a CHANGELOG note. Detail in `docs/reference/API.md`
+  `POST /har/load` and the file intro | 2026-12-07 | operator task
+  TASK-HAR-LOAD-CONTRACT; the 2026-11-30 operator ruling on `/v1/*` versus
+  `/har/*` stability

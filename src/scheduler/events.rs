@@ -525,6 +525,13 @@ impl ActorState {
         if !self.step(job_id, SwapState::Serving) {
             return;
         }
+        // Receipt snapshot onto the ledger row, taken at the same commit point:
+        // a caller accepted with 202 polls `/har/jobs` to the same figures the
+        // synchronous contract once returned inline.
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            job.port = Some(port.port);
+            job.serve_id = serve_id.clone();
+        }
         self.finish(
             job_id,
             Ok(Reply::Loaded(SwapReceipt {

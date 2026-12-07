@@ -11,7 +11,9 @@ review_trigger: behavior-change, release
 # HTTP API reference
 
 Up: `docs/DOCS_README.md`. This file owns the HTTP control API contract, the
-error codes, and the memory provenance fields.
+error codes, and the memory provenance fields. `/v1/*` is the stable
+compatibility promise. `/har/*` is operator-facing and may change in a minor
+with a CHANGELOG note.
 
 ## Public listener endpoints (`/v1/*`)
 
@@ -45,7 +47,7 @@ it. `CONFIG.md` owns the category listener port matrix.
 | `GET /har/jobs`, `GET /har/jobs/{id}` | Job ledger. Each admitted load row names its admission rung in `path` (see "Job ledger rung field"). A row of a released resident leaves `Serving` at the confirmed release (see "Victim row terminalization"). The ledger keeps every live row, the load row of each installed occupant, and the newest 200 terminal rows; older terminal history ages out, so an aged id answers unknown on `GET /har/jobs/{id}`. A load in flight is cancelled through `POST /har/unload` on its slot. |
 | `GET /har/log?limit=n` | Ring buffer of harness events. An absent `limit` uses the default; a whole number clamps to the ring capacity; a `limit` that is present but not a whole number answers `400 bad_request` in the project envelope naming the value. |
 | `GET /har/models` | Full catalog (the page view; includes paths). The `context` field is the **effective served context**, never a stale row key. For llama it is the row `context` knob. For strata it is the context figure in the row's `strata_args` argv (the `--max-context` token or the `--max-context=` spelling, digits only; anything else answers `null`). For ninfer it is the max-context of the profile its launcher resolves (the built-in table or the `ninfer_profile_<name>` line, the identical resolution the spawn uses). For maya it is the digits-only `--max-context` token in the L1 config's `args` (the `--max-context` or `--max-context=` spelling), captured at scan. Every other engine answers `null`, and so does any row whose effective context does not resolve. |
-| `POST /har/load` | `{model}`. Loads the model into its own category, from its yaml. |
+| `POST /har/load` | `{model}`. Loads the model into its own category, from its yaml. The reply answers at the gate verdict, not at readiness: admission or park answers `202` with `status` `loading` or `queued` and the `job` id; the receipt then rides `GET /har/jobs/{id}` until `terminal` (`loaded`, with `port` and `serve_id` when the install had them). A repeat of an in-flight load answers `202` naming the same `job` id. A model that already serves answers `200` with `status` `already`. A named refusal answers inline with the usual envelope. A caller that needs readiness polls the row. |
 | `POST /har/unload` | `{model}` \| `{category}` \| `{}` (all). Never both keys at once (`400`). The reply status is honest: `unloading` (counts `unloading`/`jobs_cancelled`; 200 is an acceptance, and the release lands on the job ledger), `cancelled` (only load jobs were cancelled, and nothing installed was freed; cancelling an in-flight unload is not this case, because its re-armed release is reported under `unloading`), or `nothing_unloaded`. Unloading a *loading* slot cancels that swap, and cleanup still completes. |
 | `POST /har/rescan` | `{}` catalog rescan. |
 | `POST /har/config/default` | `{category, model \| null}`. `model` is required. A string sets the default, stored as its canonical name, and `null` clears it. The change persists to the config file. |

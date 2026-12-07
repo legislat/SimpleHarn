@@ -17,7 +17,7 @@ three-part (see `docs/process/GIT_WORKFLOW.md`).
 
 Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 
-## Unreleased
+## v1.6.0 - 2026-12-07
 
 ### Added
 
@@ -52,6 +52,18 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
   serve arg can no longer resize the pool the booking measured.
   `--host-context-mib` and `--host-cache-capacity` stay open engine
   options.
+- The Basalt adapter renders the slot count as the v0.7.0 model-entry key
+  `max-running`. The row key stays `basalt_parallel`, and the default stays `1`.
+  The harness refuses `--max-running` through `basalt_engine_args`. The old
+  `--parallel` flag stays refused.
+- `POST /har/load` answers at the gate verdict, not at readiness. Admit or park
+  answers `202` with `status` `loading` or `queued` and the `job` id; the
+  receipt then rides `GET /har/jobs/{id}` until the row is `terminal`. A repeat
+  of an in-flight load answers `202` naming the same job. A model that already
+  serves keeps its `200`. A named refusal still answers inline, in the same
+  envelope. The job row carries the receipt `port` and `serve_id` when the
+  install had them. A client that needs readiness polls the row; no client
+  must hold the connection open until the engine serves.
 
 ## v1.5.2 - 2026-11-25
 

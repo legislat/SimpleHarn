@@ -153,6 +153,25 @@ async fn get_json(app: &Router, path: &str) -> (StatusCode, Value) {
     )
 }
 
+/// Polls `GET /har/jobs/{id}` until `terminal`, then returns the row. The
+/// `/har/load` POST answers at the admit verdict, so pins that read the
+/// receipt or the install-time warn must first wait for the row to land.
+async fn await_job(app: &Router, job: u64) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (status, doc) = get_json(app, &format!("/har/jobs/{job}")).await;
+        assert_eq!(status, StatusCode::OK, "job {job} must be on the ledger");
+        let row = doc["job"].clone();
+        if row["terminal"].as_bool().unwrap_or(false) {
+            return row;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("job {job} never reached a terminal state, last row: {row}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 /// Control and WORK listeners over one PERMANENTLY silent engine (`/v1/models`
 /// always 404s — the `mock-nodiscovery` class): the shape where every resolve
 /// re-runs discovery and every re-run lands silence.
@@ -227,12 +246,16 @@ async fn a_hammered_silent_engine_is_warned_about_once_per_spawn() {
     // Warm the reporting callsite and PROVE delivery before the measured window
     // (the D9 rule): a sentinel model no assertion below reads about.
     let (warm_control, warm_work) = silent_app("quiet-sentry");
-    let (status, body) = post_json(&warm_control, "/har/load", r#"{"model":"quiet-sentry"}"#).await;
+    let (status, accept) =
+        post_json(&warm_control, "/har/load", r#"{"model":"quiet-sentry"}"#).await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "the silent engine still loads: {body}"
+        StatusCode::ACCEPTED,
+        "the silent engine still loads: {accept}"
     );
+    let warm_job = accept["job"].as_u64().expect("the accept names its job");
+    let warm_row = await_job(&warm_control, warm_job).await;
+    assert_eq!(warm_row["outcome"], "loaded", "warm load: {warm_row}");
     let (status, echo) = post_json(
         &warm_work,
         "/v1/chat/completions",
@@ -246,8 +269,11 @@ async fn a_hammered_silent_engine_is_warned_about_once_per_spawn() {
     );
 
     let (control, work) = silent_app("mute");
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"mute"}"#).await;
-    assert_eq!(status, StatusCode::OK, "load: {body}");
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"mute"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "load: {accept}");
+    let mute_job = accept["job"].as_u64().expect("the accept names its job");
+    let mute_row = await_job(&control, mute_job).await;
+    assert_eq!(mute_row["outcome"], "loaded", "mute load: {mute_row}");
 
     // Hammer resolves: each round trip re-arms discovery behind the in-flight
     // mark and its answer lands as one more silence — the finding's exact
@@ -281,17 +307,20 @@ async fn a_discovery_miss_warns_and_the_next_resolve_carries_the_landed_id() {
     let lines = capture_lines();
     let (control, work, _dir) = app();
 
-    // The load itself is never punished for the engine's silence.
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"late"}"#).await;
+    // The load itself is never punished for the engine's silence: the POST
+    // answers at the verdict and the row lands loaded despite the miss.
+    let (status, accept) = post_json(&control, "/har/load", r#"{"model":"late"}"#).await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "a discovery miss never unmakes a load: {body}"
+        StatusCode::ACCEPTED,
+        "a discovery miss never unmakes a load: {accept}"
     );
-    assert_eq!(body["status"], "loaded");
+    let job = accept["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&control, job).await;
+    assert_eq!(row["outcome"], "loaded", "{row}");
     assert!(
-        body["receipt"]["serve_id"].is_null(),
-        "the readiness discovery found nothing, and nothing is invented: {body}"
+        row["serve_id"].is_null(),
+        "the readiness discovery found nothing, and nothing is invented: {row}"
     );
 
     // The miss is loud: the install warn names the model AND what was tried.

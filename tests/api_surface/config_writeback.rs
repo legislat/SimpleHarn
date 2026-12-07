@@ -579,7 +579,9 @@ async fn the_webui_fixture_is_a_document_the_endpoint_can_actually_emit() {
         &[("qwen3", "mock", CategoryId::Work, Some(4.0))],
         &[],
     );
-    post_json(&control, "/har/load", r#"{"model":"qwen3"}"#).await;
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"qwen3"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the load is accepted: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let (_, live) = get_json(&control, "/har/status").await;
     let fixture: Value = serde_json::from_str(
         &std::fs::read_to_string("tests/webui/fixtures/status.json")
@@ -696,35 +698,42 @@ async fn the_webui_fixture_is_a_document_the_endpoint_can_actually_emit() {
     // B6: `path` is present only on a row that passed the admission gate —
     // a refusal carries the refusal, an unload never stands before the
     // gate, and the fixture's first row is a refusal while the mock load's
-    // is an admit. The key-set compare exempts it the same targeted way
-    // the models leg below exempts `launched_at`/`stale_config`; the rung
-    // VALUES are pinned by `scheduler::tests` and
-    // `the_job_ledger_names_the_admission_rung`. The fixture carries the
-    // rung on every admitted row, re-derived from each row's own
-    // free/gate/victims figures — it stays a document the endpoint can
-    // emit. Falsifier: add any OTHER field to one side of this pair and
-    // the exempt compare goes red.
+    // is an admit. `port` and `serve_id` join the exemption the same way:
+    // present only on a row whose install carried them (the receipt snapshot
+    // the async verdict contract put on the row), absent from refusals and
+    // uninstalled rows by `skip_serializing_if`. The key-set compare exempts
+    // these conditional fields the same targeted way the models leg below
+    // exempts `launched_at`/`stale_config`; the rung VALUES are pinned by
+    // `scheduler::tests` and `the_job_ledger_names_the_admission_rung`, and
+    // the receipt fields' presence on a loaded row is pinned by the
+    // contract legs in `proxy_admission`. The fixture carries the rung on
+    // every admitted row, re-derived from each row's own free/gate/victims
+    // figures — it stays a document the endpoint can emit. Falsifier: add
+    // any OTHER field to one side of this pair and the exempt compare goes
+    // red.
     let fixture_job_keys = keys(&fixture_job, "fixture.jobs[0]");
     let live_job_keys = keys(&live_job, "/har/status.jobs[0]");
-    let rung_exempt = |job_keys: &[String]| -> Vec<String> {
+    let conditional_exempt = |job_keys: &[String]| -> Vec<String> {
         job_keys
             .iter()
-            .filter(|key| **key != "path")
+            .filter(|key| !matches!(key.as_str(), "path" | "port" | "serve_id"))
             .cloned()
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        rung_exempt(&fixture_job_keys),
-        rung_exempt(&live_job_keys),
+        conditional_exempt(&fixture_job_keys),
+        conditional_exempt(&live_job_keys),
         "the fixture's job ledger is not the ledger shape `JobStatus` serializes"
     );
-    let rung_only: Vec<&String> = live_job_keys
+    let live_only: Vec<&String> = live_job_keys
         .iter()
         .filter(|key| !fixture_job_keys.contains(key))
         .collect();
     assert!(
-        rung_only.iter().all(|key| *key == "path"),
-        "the live row carries fields the fixture never has: {rung_only:?}"
+        live_only
+            .iter()
+            .all(|key| matches!(key.as_str(), "path" | "port" | "serve_id")),
+        "the live row carries fields the fixture never has: {live_only:?}"
     );
 
     // Same rule for the models table (review 2026-10-31): the DOM suite renders
@@ -937,8 +946,9 @@ async fn a_flag_edit_never_ambers_its_own_loaded_model_and_status_never_stats() 
         "absent when not loaded, never null: {unloaded}"
     );
 
-    let (status, body) = post_json(&control, "/har/load", r#"{"model":"llamaline"}"#).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"llamaline"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the load is accepted: {row}");
+    assert_eq!(row["outcome"], "loaded");
     let (_, body) = get_json(&control, "/har/models").await;
     let loaded = row_of(&body, "llamaline");
     let stamp = loaded["launched_at"]

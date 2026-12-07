@@ -72,6 +72,15 @@ pub struct JobStatus {
     pub observed_at_admit_gib: Option<f64>,
     /// The gate this job had to satisfy before spawn: max(need, launch floor).
     pub gate_target_gib: Option<f64>,
+    /// Engine port of the installed serve (the receipt field `POST /har/load`
+    /// used to return inline; `/har/jobs` carries it so a 202 accept can be
+    /// polled to the same data). Absent until the serve is installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The engine's self-reported serve id (proxy rewriting targets this),
+    /// snapshotted from the receipt at install time like [`Self::port`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serve_id: Option<String>,
     /// Cross-category victims this job evicted (G13 decision inputs).
     pub victims_released: Vec<String>,
     /// Non-fatal observations (serve_model mismatch).
@@ -296,6 +305,11 @@ pub(super) struct Job {
     pub(super) timings: JobTimings,
     pub(super) t0: Instant,
     pub(super) waiters: Vec<Waiter>,
+    /// Waiters on the early decision: `POST /har/load` answers here at the
+    /// admit/park verdict instead of waiting for readiness. Every arm that
+    /// settles the job drains these with its outcome, so a refused load answers
+    /// with the same named refusal the synchronous contract returned.
+    pub(super) verdict_waiters: Vec<Waiter>,
     pub(super) tasks: Vec<JoinHandle<()>>,
     /// The engine this job spawned, once started (kill target on failure/cancel).
     pub(super) spawned: Option<SpawnTicket>,
@@ -334,6 +348,14 @@ pub(super) struct Job {
     /// Non-fatal observations recorded during the job (serve_model mismatch...).
     pub(super) warnings: Vec<String>,
     pub(super) slot: Option<usize>,
+    /// Engine port snapshotted from the receipt when the serve installed;
+    /// `/har/jobs` carries it so an accepted (202) load polls to the same data
+    /// the synchronous contract returned inline. `None` until install.
+    pub(super) port: Option<u16>,
+    /// The engine's self-reported id at install time, snapshotted like
+    /// [`Self::port`]. A later serve-id re-discovery updates the occupant, not
+    /// the receipt — the row tells what this load's receipt said.
+    pub(super) serve_id: Option<String>,
     /// The model's yaml as it was when this row **queued** (reload-drift guard):
     /// the bytes the parked intent was taken on, for
     /// [`ActorState::invalidate_queued_loads`] to compare when a rescan lands.

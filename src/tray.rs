@@ -885,6 +885,8 @@ mod tests {
             free_at_admit_gib: Some(66.0),
             observed_at_admit_gib: Some(64.0),
             gate_target_gib: Some(4.0),
+            port: None,
+            serve_id: None,
             victims_released: Vec::new(),
             warnings: Vec::new(),
             timings: Default::default(),

@@ -148,12 +148,15 @@ fn only_the_exact_deadline_shape_maps_to_the_readiness_answer() {
     }
 }
 
-/// Readiness timeout over the wire: `/har/load` of a model whose readiness
-/// probe never
-/// lands (deadline 1 s) answers the named code through the real router —
-/// 502 `readiness_timeout`, the deadline figure named, the probe's engine URL
-/// and reqwest text absent from the body. Falsifier: revert the `From`
-/// mapping to a blanket `Upstream` and the `code` leg answers `upstream`.
+/// Readiness timeout over the wire under the async contract: `/har/load` of a
+/// model whose readiness probe never lands (deadline 1 s) admits with `202`,
+/// and the job row records the failure with the deadline figure named. The
+/// failed load leaves no resident. The named, sanitized refusal
+/// (`readiness_timeout`, no probe OS detail) still answers over the wire where
+/// the load wait is synchronous: the proxy path waits on readiness and the
+/// `From` mapping keeps the deadline sentence and strips the URL and reqwest
+/// text. Falsifier: revert the `From` mapping to a blanket `Upstream` and the
+/// proxy leg answers `upstream` with the raw sentence.
 #[tokio::test]
 async fn a_load_that_misses_its_readiness_deadline_answers_the_named_code() {
     let (api, runtime) = scripted_live_state(
@@ -164,6 +167,32 @@ async fn a_load_that_misses_its_readiness_deadline_answers_the_named_code() {
         .probe_ready
         .store(false, std::sync::atomic::Ordering::Release);
     let (status, body) = post_control(&api, "/har/load", json!({ "model": "rc01-slow" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job = body["job"].as_u64().expect("the accept names its job");
+    let row = await_job(&api, job).await;
+    assert_eq!(row["outcome"], json!("failed"), "{row}");
+    assert!(
+        row["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("readiness deadline 1s exceeded"),
+        "the row names the deadline: {row}"
+    );
+    // The failed load left no resident behind: its slot is empty again.
+    let (status, doc) = get_control(&api, "/har/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        doc["slots"]
+            .as_array()
+            .expect("slots")
+            .iter()
+            .all(|slot| slot["model"] != json!("rc01-slow")),
+        "a load that never reached readiness may not occupy a slot: {doc}"
+    );
+    // The synchronous wait — a proxy request loading the same never-ready
+    // model — still answers the named code, the deadline figure, and no OS
+    // detail.
+    let (status, body) = post_aux_chat(&api, chat_body("rc01-slow")).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["code"], json!("readiness_timeout"), "{body}");
     assert_eq!(
@@ -179,18 +208,7 @@ async fn a_load_that_misses_its_readiness_deadline_answers_the_named_code() {
     ] {
         assert!(
             !wire.contains(leak),
-            "the /har/load refusal carries no probe OS detail {leak:?}: {wire}"
+            "the proxy refusal carries no probe OS detail {leak:?}: {wire}"
         );
     }
-    // The failed load left no resident behind: its slot is empty again.
-    let (status, doc) = get_control(&api, "/har/status").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        doc["slots"]
-            .as_array()
-            .expect("slots")
-            .iter()
-            .all(|slot| slot["model"] != json!("rc01-slow")),
-        "a load that never reached readiness may not occupy a slot: {doc}"
-    );
 }

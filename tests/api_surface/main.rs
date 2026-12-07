@@ -177,6 +177,50 @@ async fn get_json(app: &Router, path: &str) -> (StatusCode, Value) {
     (status, value)
 }
 
+/// Under the async load contract, `POST /har/load` answers at the gate/park
+/// verdict, never with a terminal body. Post, require a load answer (202
+/// accept, 200 already/loaded), poll `GET /har/jobs/{id}` until the row is
+/// terminal, and return `(accept_status, accept_body, terminal_row)`. An
+/// inline refusal — the named 4xx/5xx the contract keeps — fails the pin with
+/// its body, because a refusal here means the caller's expectation of an
+/// accepted load broke.
+async fn load_to_terminal(app: &Router, body: &str) -> (StatusCode, Value, Value) {
+    let (status, accept) = post_json(app, "/har/load", body).await;
+    let accepted = status == StatusCode::ACCEPTED
+        || (status == StatusCode::OK
+            && (accept["status"] == "already" || accept["status"] == "loaded"));
+    assert!(
+        accepted,
+        "expected a 202 accept or a 200 already/loaded, got {status}: {accept}"
+    );
+    let row = match accept["job"].as_u64() {
+        Some(job) => await_job(app, job).await,
+        // `already`/`loaded` are terminal on the wire: no poll, the accept is
+        // the receipt. The synthetic row keeps pins that read `outcome` honest.
+        None => accept.clone(),
+    };
+    (status, accept, row)
+}
+
+/// Polls `GET /har/jobs/{id}` until `terminal`, then returns the row. Patient
+/// (15 s / 25 ms) because the slow-mock pins deliberately stretch readiness:
+/// a hung pin still fails, with the last row in the message.
+async fn await_job(app: &Router, job: u64) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (status, doc) = get_json(app, &format!("/har/jobs/{job}")).await;
+        assert_eq!(status, StatusCode::OK, "job {job} must be on the ledger");
+        let row = doc["job"].clone();
+        if row["terminal"].as_bool().unwrap_or(false) {
+            return row;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("job {job} never reached a terminal state, last row: {row}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 /// An `AppConfig` whose AUX category holds `slots` occupants (WORK/RP/EMB stay at 1).
 fn aux_slots(slots: usize) -> AppConfig {
     let mut config = AppConfig::default();

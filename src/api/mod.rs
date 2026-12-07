@@ -12,8 +12,9 @@
 //!   the actor actually did, never a blanket `unloading`;
 //! - proxy responses stream through byte-for-byte, SSE included;
 //! - `/har/*` lives on the one control listener; the control router has no request
-//!   timeout because `/har/load` deliberately waits through the load
-//!   (load idempotency: a double-click attaches to the same job).
+//!   timeout because `/har/load` answers at the gate or park verdict, a decision that
+//!   waits on the witness and must not be raced by a short timer (load idempotency:
+//!   a double-click attaches to the same job; the `202` names the job to poll).
 
 use crate::config::{AppConfig, CategoryId, ConfigError};
 use crate::engine::ninfer::{CapacityDialect, NinferDialectCache};
@@ -1298,12 +1299,19 @@ where
     }
 }
 
-/// `POST /har/load {"model": name}` — waits through the load and returns the receipt;
-/// a repeat while in flight attaches to the same job (load idempotency).
+/// `POST /har/load {"model": name}` — answers at the gate or park decision,
+/// not at readiness: `202 {"status": "loading"|"queued", "job", "model",
+/// "category"}` sends the caller to poll `GET /har/jobs/{job}` to the terminal
+/// row, which carries the receipt's `port` and `serve_id` once the serve
+/// installs. `200 {"status": "already"}` means the model already serves (the
+/// idempotent double-click). A repeat while the same load is in flight answers
+/// `202` with the same job id (load idempotency). An admission refusal stays
+/// an inline named 4xx/5xx — an accepted answer is never a promise that the
+/// load will succeed; the witness decides that later, on the job row.
 async fn har_load(
     State(state): State<Arc<ApiState>>,
     body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Json(body) = body.map_err(|rejection| ApiError::BadRequest {
         reason: format!("body must be JSON with a `model` field: {rejection}"),
     })?;
@@ -1319,21 +1327,48 @@ async fn har_load(
     state.ensure_dialect(entry).await?;
     let reply = state
         .scheduler
-        .swap(&entry.name, entry.category)
+        .swap_verdict(&entry.name, entry.category)
         .await
         .map_err(ApiError::from)?;
-    Ok(Json(match reply {
-        Reply::Loaded(receipt) => json!({ "status": "loaded", "receipt": receipt }),
+    Ok(match reply {
+        Reply::Accepted {
+            job,
+            model,
+            category,
+            queued,
+        } => (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "status": if queued { "queued" } else { "loading" },
+                "job": job,
+                "model": model,
+                "category": category,
+            })),
+        ),
         Reply::Already {
             model,
             category,
             port,
             serve_id,
-        } => {
-            json!({ "status": "already", "model": model, "category": category, "port": port, "serve_id": serve_id })
+        } => (
+            StatusCode::OK,
+            Json(
+                json!({ "status": "already", "model": model, "category": category, "port": port, "serve_id": serve_id }),
+            ),
+        ),
+        // Degenerate early-channel shape: a receipt where a verdict belongs
+        // (the terminal backstop answered an already-finished row). Honest 200:
+        // the model is loaded, the receipt says so.
+        Reply::Loaded(receipt) => (
+            StatusCode::OK,
+            Json(json!({ "status": "loaded", "receipt": receipt })),
+        ),
+        Reply::Done | Reply::Unloaded { .. } => {
+            return Err(ApiError::Internal {
+                reason: format!("the scheduler answered a load command with {reply:?}"),
+            });
         }
-        Reply::Done | Reply::Unloaded { .. } => json!({ "status": "done" }),
-    }))
+    })
 }
 
 /// `POST /har/unload` — `{"category": "WORK"}` one category, `{"model": name}`

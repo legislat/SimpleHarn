@@ -266,8 +266,10 @@ async fn swap_for_port(
         // Fabricating `0` here handed the proxy `127.0.0.1:0` — a connect failure three
         // layers from the cause, and a port number that belongs to no listener.
         // An answer that names no port is an invariant
-        // violation, and it is reported as one.
-        Reply::Done | Reply::Unloaded { .. } => {
+        // violation, and it is reported as one. `Accepted` rides only the
+        // early-decision channel, which this synchronous swap never opens: the
+        // proxy needs the port, so it waits through the load on purpose.
+        Reply::Done | Reply::Unloaded { .. } | Reply::Accepted { .. } => {
             return Err(ApiError::Internal {
                 reason: format!(
                     "the scheduler acknowledged the swap of `{model}` into {category} without \
