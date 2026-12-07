@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer]
 source_of_truth_for: [engine adapter knob manifests]
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-06
 review_trigger: engine-adapter-change, release
 ---
 
@@ -89,11 +89,12 @@ the checked-in manifest the gate reads.
 
 | Key/flag | Support | Row key or forced reason |
 |---|---|---|
-| `python`, `cwd`, `exe`, `parallel`, `vision` | typed | `basalt_*:` row keys |
+| `python`, `cwd`, `exe`, `max-running`, `vision` | typed | `basalt_*:` row keys |
 | `engine args` | passthrough | `basalt_engine_args:` (reviewed denylist) |
 | `sampling defaults and generation budgets` | typed | `basalt_sampling:` (JSON map) |
 | `host`, `port`, `api-key`, `cors-*`, `browser`, telemetry | forced | Bind, key, CORS, browser, and telemetry are harness-owned |
-| `gpu`, multi-GPU placement, min-free-VRAM, idle lifecycle | forced | Admission and residency are harness-owned |
+| `gpu`, min-free-VRAM, idle lifecycle | forced | Admission and residency are harness-owned; `--gpu-mode` and `--gpu-share` stay open in `basalt_engine_args:` |
+| `--max-running`, `--parallel` | forced | Slot concurrency is harness-forced through `basalt_parallel:` |
 
 ## maya
 

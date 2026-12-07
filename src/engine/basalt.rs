@@ -6,8 +6,10 @@
 //! server requires, `{"version": 2, "models": [<one model entry>]}` — stages
 //! it content-addressed into its own custody root (`.simpleharn/basalt-profiles`),
 //! and rewrites the `--config` slot to exactly the staged file. The served
-//! alias and the pool size ride the model entry, never argv: the server
-//! refuses a command-line value for a key the config file sets. `host`, `port`
+//! alias rides the model entry: the server refuses `--alias` with a config
+//! file. The slot count (the v0.7.0 `max-running` key) also rides the model
+//! entry; the harness refuses `--max-running` on argv because a command-line
+//! value would win over the staged entry. `host`, `port`
 //! and the key are absent from the profile **by construction** and harness-
 //! forced in argv; the served id is verified at readiness by an exact
 //! [`ReadinessSpec::HttpString`] match against `/v1/models`.
@@ -20,11 +22,13 @@ use crate::model::ModelEntry;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The inclusive range `basalt_parallel` admits (upstream `serve.server`
-/// caps its worker pool at 8; the harness never admits more).
-pub(crate) const PARALLEL_MIN: u32 = 1;
-/// See [`PARALLEL_MIN`].
-pub(crate) const PARALLEL_MAX: u32 = 8;
+/// The inclusive range `basalt_parallel` admits. Basalt v0.7.0 removed
+/// `parallel` and serves slot concurrency through the model-entry key
+/// `max-running`; the harness still caps row input at 8 (the historical
+/// `serve.server` worker-pool ceiling).
+pub(crate) const MAX_RUNNING_MIN: u32 = 1;
+/// See [`MAX_RUNNING_MIN`].
+pub(crate) const MAX_RUNNING_MAX: u32 = 8;
 
 /// The typed refusal [`validate_row`] answers with, so the stage-2 owner
 /// (custody/admission) can branch on the class without parsing prose:
@@ -97,8 +101,10 @@ pub(crate) struct BasaltRow {
     pub cwd: PathBuf,
     /// The engine binary the profile names (`basalt_exe`).
     pub engine_bin: PathBuf,
-    /// Worker-pool size (`basalt_parallel`, default [`PARALLEL_MIN`]).
-    pub parallel: u32,
+    /// Slot count (`basalt_parallel`, default [`MAX_RUNNING_MIN`], row input
+    /// capped at [`MAX_RUNNING_MAX`]): Basalt v0.7.0 serves it as the
+    /// model-entry key `max-running`, never argv.
+    pub max_running: u32,
     /// Image-input mode (`basalt_vision`): `off`, `dynamic`, `cpu`, or a GPU
     /// number as nvidia-smi spells it. Rendered into the profile's model
     /// entry as `vision`, never into argv: vision files are a harness decision.
@@ -251,21 +257,21 @@ pub(crate) fn validate_row(model: &ModelEntry) -> Result<BasaltRow, BasaltRowErr
             ));
         }
     }
-    let parallel = match knob(model, "basalt_parallel") {
-        None => PARALLEL_MIN,
+    let max_running = match knob(model, "basalt_parallel") {
+        None => MAX_RUNNING_MIN,
         Some(raw) => {
             let n: u32 = raw.parse().map_err(|_| {
                 bad(
                     model,
                     "basalt_parallel",
-                    format!("must be a whole number {PARALLEL_MIN}..={PARALLEL_MAX}: {raw}"),
+                    format!("must be a whole number {MAX_RUNNING_MIN}..={MAX_RUNNING_MAX}: {raw}"),
                 )
             })?;
-            if !(PARALLEL_MIN..=PARALLEL_MAX).contains(&n) {
+            if !(MAX_RUNNING_MIN..=MAX_RUNNING_MAX).contains(&n) {
                 return Err(bad(
                     model,
                     "basalt_parallel",
-                    format!("must be in {PARALLEL_MIN}..={PARALLEL_MAX}: {raw}"),
+                    format!("must be in {MAX_RUNNING_MIN}..={MAX_RUNNING_MAX}: {raw}"),
                 ));
             }
             n
@@ -310,7 +316,7 @@ pub(crate) fn validate_row(model: &ModelEntry) -> Result<BasaltRow, BasaltRowErr
         python,
         cwd,
         engine_bin,
-        parallel,
+        max_running,
         vision,
         engine_args,
         sampling,
@@ -485,7 +491,8 @@ fn sampling_object(
 }
 
 /// The basalt model entry: the three launch figures — the alias the server
-/// serves, the weights it loads, the pool it sizes — plus `vision` and the
+/// serves, the weights it loads, the slot count it sizes (the v0.7.0
+/// `max-running` key) — plus `vision` and the
 /// sampling defaults when set. Every network/key placement the strata profile
 /// also keeps out rides here the same way: absent by construction,
 /// harness-forced in argv (row 19 posture, §5, §22[1]).
@@ -496,7 +503,10 @@ fn profile_model(row: &BasaltRow) -> serde_json::Map<String, serde_json::Value> 
         "model".to_string(),
         serde_json::json!(row.model.to_string_lossy()),
     );
-    server.insert("parallel".to_string(), serde_json::json!(row.parallel));
+    server.insert(
+        "max-running".to_string(),
+        serde_json::json!(row.max_running),
+    );
     if let Some(mode) = &row.vision {
         server.insert("vision".to_string(), serde_json::json!(mode));
     }
@@ -553,10 +563,12 @@ impl EngineAdapter for BasaltAdapter {
         let staged_name = crate::process::staged_profile_name(&model.name, &text);
         let mut argv = vec![v.python.to_string_lossy().into_owned()];
         argv.extend(super::policy::render_forced(row, port, Some(&staged_name)));
-        // The served alias and the pool size ride the staged model entry.
-        // The server refuses a command-line value for a key the config file
-        // already sets ("--alias is not supported when using a config
-        // file"), so argv never repeats them on any host.
+        // The served alias rides the staged model entry: the server refuses
+        // `--alias` when `--config` is present ("--alias is not supported
+        // when using a config file"). The slot count also rides the entry;
+        // the harness refuses `--max-running` on argv because a command-line
+        // value would win over the staged entry, so argv never repeats them
+        // on any host.
         argv.extend([
             "--engine-bin".to_string(),
             v.engine_bin.to_string_lossy().into_owned(),
@@ -836,7 +848,8 @@ mod tests {
     /// The current server requires the v2 shape and refuses a v1
     /// `{"server": ...}` file. The rendered config is a top-level `version`
     /// and `models` pair and nothing else, and its one model entry carries the
-    /// served alias, the weights path, and the pool size.
+    /// served alias, the weights path, and the slot count as `max-running`
+    /// (v0.7.0: `parallel` is gone).
     #[test]
     fn the_profile_is_the_v2_models_shape() {
         let spec = spec_of(&[("basalt_parallel", "3")]);
@@ -853,17 +866,21 @@ mod tests {
         assert_eq!(models.len(), 1, "one model per staged profile");
         let entry = models[0].as_object().expect("model entry");
         assert_eq!(entry["alias"], "basalt-test");
-        assert_eq!(entry["parallel"], 3);
+        assert_eq!(entry["max-running"], 3);
+        assert!(
+            !entry.contains_key("parallel"),
+            "v0.7.0 removed `parallel`: {text}"
+        );
         assert!(entry["model"].as_str().expect("model").ends_with(".basalt"));
     }
 
     /// The server refuses a command-line value for a key the config file
-    /// already sets, so the served alias and the pool size ride only the
+    /// already sets, so the served alias and the slot count ride only the
     /// model entry and never argv.
     #[test]
     fn the_argv_never_repeats_a_config_set_key() {
         let spec = spec_of(&[("basalt_parallel", "3")]);
-        for banned in ["--alias", "--parallel"] {
+        for banned in ["--alias", "--parallel", "--max-running"] {
             assert!(
                 !spec.argv.iter().any(|word| word == banned),
                 "`{banned}` is config-set and must not ride argv: {:?}",
@@ -874,9 +891,9 @@ mod tests {
         let profile: serde_json::Value = serde_json::from_str(&text).expect("rendered JSON");
         let entry = profile["models"][0]
             .as_object()
-            .expect("the model entry carries the served alias and pool size");
+            .expect("the model entry carries the served alias and slot count");
         assert_eq!(entry["alias"], "basalt-test");
-        assert_eq!(entry["parallel"], 3);
+        assert_eq!(entry["max-running"], 3);
     }
 
     #[test]
@@ -928,12 +945,12 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from(["alias", "model", "parallel"]),
+            std::collections::BTreeSet::from(["alias", "max-running", "model"]),
             "a plain row carries the three launch figures and nothing else: \
-             no host, port, key, gpu, config, or engine-bin figure: {text}"
+             no host, port, key, gpu, config, engine-bin, or `parallel` figure: {text}"
         );
         assert_eq!(entry["alias"], "basalt-test");
-        assert_eq!(entry["parallel"], 4);
+        assert_eq!(entry["max-running"], 4);
         assert!(entry["model"].as_str().expect("model").ends_with(".basalt"));
     }
 
@@ -1146,7 +1163,7 @@ mod tests {
         let (_dir, model) = fixture(&[("basalt_parallel", "2")]);
         let row = validate_row(&model).expect("fixture row validates");
         assert_eq!(row.alias, "basalt-test");
-        assert_eq!(row.parallel, 2);
+        assert_eq!(row.max_running, 2);
         let (_dir, mut model) = fixture(&[]);
         model.raw.remove("basalt_cwd");
         assert_eq!(
@@ -1167,11 +1184,13 @@ mod tests {
         );
     }
 
+    /// The row knob `basalt_parallel` still defaults to 1 (v0.7.0 renders it
+    /// as the model-entry key `max-running`).
     #[test]
-    fn parallel_defaults_to_one() {
+    fn basalt_parallel_defaults_to_one() {
         let (_dir, model) = fixture(&[]);
         let row = validate_row(&model).expect("validates");
-        assert_eq!(row.parallel, PARALLEL_MIN);
+        assert_eq!(row.max_running, MAX_RUNNING_MIN);
     }
 
     /// The exact `GET /metrics` body captured 2026-11-04 from the manual

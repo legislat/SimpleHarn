@@ -13,3 +13,17 @@ tests/api_surface/control_plane.rs Host: 203.0.113.9:8708
 # A public standards anchor, not a release pin: the "7.6.1" is the RFC 9110
 # hop-by-hop header section the proxy strip list follows.
 tests/api_surface/proxy_admission.rs RFC 9110 §7.6.1
+
+# The Basalt v0.7.0 slot-key change (DECISIONS 2026-12-06, MODELS "Basalt
+# engines"): the v0.7.0 mentions state the engine version whose model-entry
+# key `max-running` the adapter renders and whose `--parallel` flag is
+# refused. They are current product facts, not stale build references, so
+# the version-pin regex misreads them.
+src/engine/basalt.rs slot count (the v0.7.0 `max-running` key)
+src/engine/basalt.rs admits. Basalt v0.7.0 removed
+src/engine/basalt.rs Basalt v0.7.0 serves it as the
+src/engine/basalt.rs the slot count it sizes (the v0.7.0
+src/engine/basalt.rs v0.7.0: `parallel` is gone
+src/engine/basalt.rs defaults to 1 (v0.7.0 renders it
+src/engine/policy.rs keeps off the launch line. Basalt v0.7.0
+src/engine/policy.rs Stale removed flag (Basalt v0.7.0)

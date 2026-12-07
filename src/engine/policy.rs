@@ -383,9 +383,12 @@ pub(crate) fn ninfer_serve_arg_owner(flag: &str) -> Option<&'static str> {
 /// The basalt `serve.server` flags a yaml may never contribute through
 /// `basalt_engine_args`: the ones the harness writes itself (the bind, the
 /// slot port, the staged profile, the weights, the engine binary, the alias,
-/// the pool size, the interpreter, the key), the load/unload and memory-budget
+/// the slot count, the interpreter, the key), the load/unload and memory-budget
 /// decisions the scheduler and the witness own, and the request-time/CORS/
-/// logging surface the harness keeps off the launch line. Unlike ninfer, the
+/// logging surface the harness keeps off the launch line. Basalt v0.7.0
+/// removed `--parallel` and serves slot concurrency as the model-entry key
+/// `max-running`; both spellings stay refused (`basalt_parallel:` owns the
+/// decision). Unlike ninfer, the
 /// match is EXACT on the option name: the upstream parser runs
 /// `allow_abbrev=False`, so a prefix is an unknown option to the server, never
 /// an alias (the abbreviation door is closed only where a parser opens it).
@@ -393,7 +396,9 @@ pub(crate) const BASALT_FORBIDDEN_SERVER_FLAGS: &[&str] = &[
     "--model",
     "--engine-bin",
     "--alias",
+    // Stale removed flag (Basalt v0.7.0): slot concurrency is `max-running`.
     "--parallel",
+    "--max-running",
     "--host",
     "--port",
     "--config",
@@ -439,7 +444,11 @@ pub(crate) const BASALT_SERVER_ARG_OWNERS: &[(&str, &str)] = &[
     ("--model", "`model:` names the weights"),
     ("--engine-bin", "`basalt_exe:` names the engine binary"),
     ("--alias", "`serve_model:` owns the served id"),
-    ("--parallel", "`basalt_parallel:` owns the worker pool"),
+    (
+        "--parallel",
+        "removed in Basalt v0.7.0; `basalt_parallel:` owns slot concurrency",
+    ),
+    ("--max-running", "`basalt_parallel:` owns slot concurrency"),
     ("--host", "the bind is harness-forced (loopback, \u{a7}5)"),
     (
         "--port",
@@ -2769,6 +2778,7 @@ mod tests {
             "--engine-bin",
             "--alias",
             "--parallel",
+            "--max-running",
             "--slot-full-context",
             "--config",
             "--vision",
