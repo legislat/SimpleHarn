@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, operator, agent]
 source_of_truth_for: [command-line verbs, exit behavior]
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -40,6 +40,16 @@ tagged clean build, or `none` for an untagged or dirty tree. `-V` is accepted
 as an alias of `--version` and prints the same two lines. The flag reads no
 config, writes no file, and binds no listener; release packaging uses it to
 prove the artifact's identity.
+
+The embedded release identity has a build-time override: set the
+environment variable `SIMPLEHARN_RELEASE_TAG` for the build (`build.rs`).
+The override stands first, so a release build names its tag without a
+clean checkout. The build embeds the value when it parses as a release
+identity: `x.y.z` or `x.y.z.h`, digits only, with one optional leading
+`v`. The binary then reports that value as its release identity: on
+`--version`, in the `/har/status` `release` field, and in the boot
+banner. A value that does not parse falls through to the checkout probe.
+The build never fails on an override value.
 
 ## `import strata`
 

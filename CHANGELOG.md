@@ -101,6 +101,12 @@ for Windows users.
   fail-closed guards: a non-finite or negative witness reading refuses before
   any spawn, and an unreachable need names its protected holder before any
   release.
+- The floor projection may now credit a victim that is the only booked GPU
+  resident at max(booked, card holds minus other installed bookings),
+  bounded by the live witness and never counting foreign or unattributable
+  bytes. It is a projection, never a booking. The physical gate, the
+  settle re-gate, the in-flight debit rule, and ledger-only mode stay
+  unchanged.
 - A timed-out fit probe retries once inside a 30 s deadline, and the probe
   result carries the failure class.
 - The NInfer memory report books the `weights ready` line plus the split

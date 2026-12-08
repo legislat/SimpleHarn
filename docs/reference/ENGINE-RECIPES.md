@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, operator, agent]
 source_of_truth_for: [minimal engine setup for the harness]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: engine-change, release
 ---
 
@@ -271,6 +271,47 @@ of the model roots. Then use the row above.
 
 The native Windows build is a separate manual path; the harness does not launch
 it. Use the space form for serve flags (`--flag value`), never `--flag=value`.
+
+## Foreign (foreign)
+
+Upstream: none. The `engine: foreign` row is the door for an
+operator-vouched OpenAI-compatible server of your own. The program serves
+one model on one port, under the same supervision a typed engine gets. The
+harness picks the port and forces the loopback bind. The config key
+`allow_foreign_engine` must be `true`, or the row is dropped with the
+unknown-engine reason.
+
+**Already installed.** Use the absolute path of the engine program. The
+template is `examples/engine-foreign.yaml`; the full rules are in
+[MODELS.md](MODELS.md#foreign-engines).
+
+```yaml
+name: my-foreign
+engine: foreign
+category: WORK
+vram_gb: 12
+foreign_exe: <engine-dir>\my-engine.exe
+foreign_args: --model-path, {model}, --listen, {host}, --port-slot, {port}
+foreign_model: <models>\<weights>.bin
+```
+
+Required keys: `foreign_exe` and `foreign_args`. The argv renders with no
+shell, one word per comma-separated entry. The closed placeholder set is
+`{host}`, `{port}`, `{key-file}`, `{model}`, and `{model-dir}`. Any other
+brace pair is refused by name. The line must carry `{host}` and `{port}`.
+`--host`, `--port`, `--api-key`, `--model`, and `--model-id` are refused
+by name. `foreign_model` names the weights file that `{model}` carries;
+it is required when the line uses `{model}`.
+
+`foreign_cwd` is optional and defaults to the parent directory of
+`foreign_exe`. With `foreign_key: true`, the line must carry
+`{key-file}`, and the row must name `foreign_key_file`. The key file must
+be named `<word>.key` and sit directly under a `.simpleharn/keys`
+directory. The harness validates the path and never
+reads the file. Readiness is `GET /health` for status 200 on the assigned
+port by default. `foreign_readiness_path`, `foreign_readiness_status`,
+and `foreign_readiness_flag` override it. `foreign_stop` and
+`foreign_container` are refused today, naming the later slice.
 
 ## Verify
 

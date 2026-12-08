@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [HTTP control API contract, error codes, memory provenance]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -225,10 +225,11 @@ Every error carries both a flat `{code, message}` and the OpenAI-style
 name. The harness never sends a pre-rename error value; there is
 no backward compatibility for it. The
 `code` is one of: `not_found` (404), `bad_request` (400), `unauthorized`
-(401, control token), `forbidden` (403, cross-site `Origin` on a POST),
-`conflict` (409, cancelled / superseded / port still held / an edit the
-scanner would refuse to publish), `method_not_allowed` (405),
-`unsupported_media_type` (415),
+(401, control token), `forbidden` (403, a cross-site `Origin` on a
+mutating request), `conflict` (409, cancelled / superseded / port still
+held / an edit the scanner would refuse to publish),
+`method_not_allowed` (405), `unsupported_media_type` (415, a mutating
+request that does not declare `Content-Type: application/json`),
 `unavailable` (503, admission refused with the numbers and blockers),
 `below_launch_floor` (503, refused before spawn), `witness_unavailable`
 (503, card unreadable), `scheduler_unavailable` (503, the scheduler actor
@@ -238,7 +239,10 @@ probe outcome, the probe detail stays in the log), `not_implemented` (501),
 `invariant_violation` (500, a scheduler precondition failed; the client sees
 only generic wording, while the detailed reason stays in the harness log),
 `internal` (500). A refusal that carries numbers puts them in `message` and
-in the job ledger, never in a bare status.
+in the job ledger, never in a bare status. A mutating method is any method
+other than GET, HEAD, and OPTIONS. The Origin and JSON content-type gates
+run on every mutating method. A `PUT` with a cross-site `Origin` answers
+`403`, and a `PUT` without a JSON `Content-Type` answers `415`.
 
 An admission refusal that answers `unavailable` or `below_launch_floor` also
 carries two wait fields at the flat envelope top level:

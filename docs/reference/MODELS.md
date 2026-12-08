@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [ModelConf schema, engine-specific model keys]
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -573,7 +573,17 @@ computed requirement to book.
 The harness job object kills the Python server and every descendant, the
 engine and the vision children. No conversation is saved across a harness
 swap. Host-RAM booking for the expert tier is a follow-up, not today's
-behavior. `/har/models` reports the digits-only `--max-context` figure captured from the L1 config at scan; a config with no such token answers `null`.
+behavior. The scan also derives one raw key from the config. It is the
+digits-only token after `--max-context` in the config's own `args`,
+spelled with a space or with `=`. The last occurrence wins. The scan
+captures it once, beside row validation, and carries it on the entry as
+`maya_max_context`. `/har/models` reports this figure as the row's
+effective served context, and the display never re-reads the config
+file. A config with no such figure leaves no key, and the field answers
+`null`. The key is not a yaml key. A hand-written `maya_max_context`
+line is unknown to the scan: a config figure replaces it, and with no
+config figure the scan removes it. The page can therefore only show the
+context the staged config actually launches with.
 
 Do not use the dashboard on a managed instance. The managed server still
 serves Maya's own dashboard and management doors on the loopback slot port,
