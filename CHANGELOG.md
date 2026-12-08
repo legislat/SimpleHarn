@@ -23,6 +23,13 @@ process changes) stays out; the decision ledger and the commit log hold it.
 Every release names its upgrade urgency, and a breaking change is named as one.
 The GitHub release body renders from the version entry.
 
+Errata (operator ruling 2026-12-08): a GitHub release body may add exactly one
+blockquote errata or advisory block, marked as text added after the release, and the
+advisory states the same fact the entry states or amends. A historical entry made
+factually wrong by a later retro-edit receives an appended erratum line, forward-only,
+naming the damage and its date. No shipped bullet is rewritten and no release is
+re-tagged.
+
 ## v1.6.0 - 2026-12-07
 
 Upgrade urgency: HIGH for Linux and headless deployments — every earlier Linux
@@ -649,6 +656,11 @@ built 2026-11-04, SHA256
 - Renamed the project and binary to SimpleHarn; the config file is now
   simpleharn.json; SIMPLEHARN_TOKEN and SIMPLEHARN_CONFIG are the only
   environment names read. No behavior change.
+
+Erratum (2026-12-08): the environment-names line above was changed by the 2026-11-27
+name purge and no longer matches this release as shipped. At v1.2.0, `SIMPLEHAR_TOKEN`
+and `SIMPLEHAR_CONFIG` were still read with a once-per-process deprecation warning;
+they became inert at v1.3.1.
 
 ## v1.1.3 - 2026-11-04
 
