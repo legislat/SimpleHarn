@@ -135,7 +135,12 @@ A release is a task with acceptance criteria. Run the steps in this order:
 7. Run `scripts/release-check.ps1` without `-Prepare` and require PASS. It confirms the
    tag names the crate version: the tag is `v<Cargo version>`, or its first three
    segments equal the crate version and the fourth segment is the hotfix counter.
-8. Feature release (`x.y.0`) only: run the release card suite in a freed window
+8. Record the cardless preflight in the release evidence directory, all green: the full
+   cardless gate at the release commit (`docs/process/VERIFICATION.md`),
+   `scripts/release-check.ps1` without `-Prepare`, `node scripts/check-doc-facts.mjs`,
+   and `scripts/check-onboarding.ps1`. Request the operator card window only after this
+   record exists (operator ruling 2026-12-08).
+9. Feature release (`x.y.0`) only: run the release card suite in a freed window
     (`release-card/run.ps1 -Version <tag>` from the private handoff repository) and
     require every leg to PASS or be named BLOCKED with its reason. Patch releases are
     exempt. The suite never substitutes for the cardless gate; it proves hardware
@@ -143,8 +148,8 @@ A release is a task with acceptance criteria. Run the steps in this order:
     twin of the release-card suite in the private handoff repository (bash,
     curl, python3, same report shape). It also refuses to start while a
     protected port or a harness is present.
-9. Push the commits and the tag. Each push needs operator approval.
-10. Download the Windows (`simpleharn-win-x64`) and Linux (`simpleharn-linux-x64`)
+10. Push the commits and the tag. Each push needs operator approval.
+11. Download the Windows (`simpleharn-win-x64`) and Linux (`simpleharn-linux-x64`)
    workflow artifacts from the tag run. Render the release notes with
    `scripts/render-release-notes.ps1`, then publish with
    `scripts/publish-release.ps1` (the only supported publish path). The manual
@@ -155,7 +160,7 @@ A release is a task with acceptance criteria. Run the steps in this order:
    and never claim a rebuild hash. Deploy the verified Windows artifact, verify the boot,
    and keep the Linux verdict honest: the CI build proves compilation and packaging,
    not a Linux GPU load.
-11. Keep and name the rollback artifact: the previous release stays in the fallback
+12. Keep and name the rollback artifact: the previous release stays in the fallback
     directory named below.
 
 ### Tag and version naming
