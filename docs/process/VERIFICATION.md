@@ -43,6 +43,14 @@ node scripts/check-release-sums.test.mjs
 this list describes it. A gate change needs an operator-approved change to this file
 first, then the same change in the script.
 
+Tiers (operator ruling 2026-12-08): a commit inside a task carries the fast tier —
+`cargo check --all-targets --features tray`, `cargo fmt --check`, the webui DOM
+command, and the node checkers. The full cardless gate runs at every batch tip and at
+the release commit; the tested commit of a batch is its tip, and one dated full-gate
+record at the tip covers the batch. A red fast tier stops the line; recovery after red
+follows `docs/process/REVIEW.md` in full. CI runs the full gate on every push and pull
+request; CI is not a tier and does not change.
+
 ## The card gate
 
 - Card tests and model loads run only in an operator-freed card window.
