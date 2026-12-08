@@ -17,6 +17,8 @@ three-part (see `docs/process/GIT_WORKFLOW.md`).
 
 Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 
+The release steps live in `docs/process/GIT_WORKFLOW.md`.
+
 Entry policy: an entry records user-visible impact — behavior, config keys, API
 shape, artifact health. Internal work (review sweeps, test moves, doc gates,
 process changes) stays out; the decision ledger and the commit log hold it.
@@ -656,7 +658,6 @@ built 2026-11-05, SHA256
 
 - The scheduler's 7,409-line inline test module moved to `scheduler/tests.rs`
   (move-only; 9,002-line file becomes 1,595).
-The release steps live in `docs/process/GIT_WORKFLOW.md`.
 
 Tag: `v1.3.0`. Commit: `011257a` (release prep). Artifact: `simpleharn.exe`,
 built 2026-11-05, SHA256
