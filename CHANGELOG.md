@@ -30,6 +30,15 @@ factually wrong by a later retro-edit receives an appended erratum line, forward
 naming the damage and its date. No shipped bullet is rewritten and no release is
 re-tagged.
 
+## Unreleased
+
+### Security
+
+- The dependency audit is clean again. The lockfile moves serde_json to
+  1.0.157, which fixes the raw-value advisories RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650. It also moves pin-project-lite to 0.2.19, which
+  replaces a yanked release.
+
 ## v1.6.0 - 2026-12-07
 
 Upgrade urgency: HIGH for Linux and headless deployments — every earlier Linux

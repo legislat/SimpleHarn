@@ -122,8 +122,13 @@ A release is a task with acceptance criteria. Run the steps in this order:
    commit updates the webui fixture pin: `tests/webui/fixtures/status.json` quotes the same
    version (the parity test compares them; `release-check.ps1` check 8 enforces it).
 3. Write the dated `CHANGELOG.md` entry. Use the Keep a Changelog structure and record
-   user-visible changes only. Public release notes carry no machine paths, no operator
-   instructions, and no local staging or rollback references. Internal runbook steps stay
+   user-visible changes only. Staging is the standing rule. Every user-visible change
+   appends its bullet to `## Unreleased` in its own commit (`## [Unreleased]` is the
+   same section). Release prep renames that heading into the dated release entry
+   and completes the entry. At the tag `## Unreleased` must be empty, and
+   `scripts/check-changelog-coverage.mjs` fails a tag while it still holds content.
+   Public release notes carry no machine paths, no operator instructions, and
+   no local staging or rollback references. Internal runbook steps stay
    in the private handoff repository. The entry names its upgrade urgency on an
    `Upgrade urgency:` line, and declares each section it does not use of `Added`,
    `Changed`, `Fixed`, and `Security` as `<Section>: none`. Build the coverage ledger
@@ -216,7 +221,8 @@ Rules:
   runs inside `scripts/release-check.ps1` and in the tag facts run
   (`docs/process/VERIFICATION.md`).
 - Commits after a release are unreleased. The README release claim moves only with the
-  next tag.
+  next tag. A user-visible change appends its `## Unreleased` bullet in the same
+  commit.
 - `scripts/release-check.ps1 -SkipDoc` skips only the `cargo doc` leg. The release check
   requires zero doc warnings, so both release steps run without `-SkipDoc`. Do not use
   `-SkipDoc` to pass a release with known doc warnings.
