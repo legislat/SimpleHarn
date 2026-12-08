@@ -51,6 +51,10 @@ Remove or replace every occurrence of:
   `docs/assets/control-page.png` from a build of the release version, and
   commit the image with the release. This step is a release gate, not a
   description of the last release.
+- Gate: `scripts/check-doc-facts.mjs` enforces the part a script can see. A
+  release window that changes `src/webui/` must also change
+  `docs/assets/control-page.png`. A stale image fails the release check and
+  the tag run.
 
 ## Rules
 

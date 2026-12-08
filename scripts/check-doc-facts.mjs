@@ -30,12 +30,18 @@
 //   9. scripts/make-public-asset.ps1: the zip name is built as
 //      SimpleHarn-<version-without-v>-win-x64.zip and the five canonical
 //      entries appear.
+//  10. Control-page freshness: the shipped docs/assets/control-page.png
+//      exists, and a release window that changes src/webui also changes the
+//      image. The window runs from the previous release tag to HEAD, or to
+//      HEAD's exact release tag at tag time (docs/process/PUBLICATION.md
+//      "Screenshots").
 // Usage: node scripts/check-doc-facts.mjs [--root <dir>]
 // Exit 0 with "check-doc-facts: PASS (n checks)" or exit 1 naming every FAIL.
 
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -341,6 +347,70 @@ if (version !== null) {
         "scripts/make-public-asset.ps1",
         `the canonical package entry "${entry}"`,
         "entry not found in the script"
+      );
+    }
+  }
+}
+
+// 10. Control-page freshness (docs/process/PUBLICATION.md "Screenshots"):
+// the shipped image must track the control page. A release window that
+// changes src/webui and leaves the image alone is a stale screenshot, so it
+// fails. The window base is the previous release tag: the tag before HEAD's
+// exact release tag at tag time, else the latest tag reachable from HEAD
+// while HEAD is untagged. A non-git root and a first release skip the
+// window check with a named reason; the existence check above still counts.
+const SHOT_PNG = "docs/assets/control-page.png";
+const SHOT_WEBUI = "src/webui";
+const RELEASE_GLOB = "v[0-9]*";
+
+function gitShot(args) {
+  return spawnSync("git", args, { cwd: ROOT, encoding: "utf8" });
+}
+
+function describeShot(args) {
+  const result = gitShot(["describe", "--tags", ...args]);
+  if (result.error || result.status !== 0) return "";
+  return (result.stdout || "").trim();
+}
+
+// git diff --quiet exits 0 unchanged, 1 changed; any other result, including
+// a git that cannot run, is an unreadable window.
+function windowChanged(base, head, path) {
+  const result = gitShot(["diff", "--quiet", base, head, "--", path]);
+  return result.status ?? 128;
+}
+
+check(
+  existsSync(join(ROOT, SHOT_PNG)),
+  SHOT_PNG,
+  "the shipped control-page image",
+  "file not found"
+);
+
+const workTree = gitShot(["rev-parse", "--is-inside-work-tree"]);
+if (workTree.error || workTree.status !== 0) {
+  console.log("SKIP control-page freshness: not a git work tree");
+} else {
+  const headTag = describeShot(["--exact-match", "--match", RELEASE_GLOB, "HEAD"]);
+  const head = headTag === "" ? "HEAD" : headTag;
+  const base =
+    headTag === ""
+      ? describeShot(["--abbrev=0", "--match", RELEASE_GLOB, "HEAD"])
+      : describeShot(["--abbrev=0", "--match", RELEASE_GLOB, `${headTag}^`]);
+  if (base === "") {
+    console.log("SKIP control-page freshness: no previous release tag");
+  } else {
+    const webui = windowChanged(base, head, SHOT_WEBUI);
+    const png = windowChanged(base, head, SHOT_PNG);
+    if (webui > 1 || png > 1) {
+      checks += 1;
+      fail(SHOT_PNG, `the window ${base}..${head} to be readable`, "git diff failed");
+    } else {
+      check(
+        !(webui === 1 && png !== 1),
+        SHOT_PNG,
+        `the image to change together with src/webui in ${base}..${head}`,
+        "the window changes src/webui but not the image"
       );
     }
   }
