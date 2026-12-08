@@ -6,8 +6,9 @@
 #
 # Trigger A (tag push, v*): re-runs the release facts on the pushed tag, the
 # same way step 7 of the release section in docs/process/GIT_WORKFLOW.md
-# requires, so a tag that disagrees with Cargo.toml, the changelog, the README
-# claim, or the doc facts cannot pass unseen.
+# requires, so a tag that disagrees with Cargo.toml, the changelog entry, the
+# changelog coverage ledger, the README claim, or the doc facts cannot pass
+# unseen.
 #
 # Trigger B (release published): a published GitHub release must carry an
 # artifact; a release with zero assets fails with a named defect. No
@@ -45,6 +46,13 @@ jobs:
       - name: Doc facts
         shell: pwsh
         run: node scripts/check-doc-facts.mjs
+
+      # The entry policy gate: every non-merge commit in the tag window needs a
+      # coverage ledger row and the entry must hold the ruled structure. Cardless,
+      # and it reads no private path: the ledger lives in the public tree.
+      - name: Changelog coverage
+        shell: pwsh
+        run: node scripts/check-changelog-coverage.mjs
 
       # Without -Prepare: the pushed tag must already equal v<Cargo version>.
       - name: Release check (tag mode)

@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer, release-operator]
 source_of_truth_for: [git, release]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -124,12 +124,20 @@ A release is a task with acceptance criteria. Run the steps in this order:
 3. Write the dated `CHANGELOG.md` entry. Use the Keep a Changelog structure and record
    user-visible changes only. Public release notes carry no machine paths, no operator
    instructions, and no local staging or rollback references. Internal runbook steps stay
-   in the private handoff repository.
+   in the private handoff repository. The entry names its upgrade urgency on an
+   `Upgrade urgency:` line, and declares each section it does not use of `Added`,
+   `Changed`, `Fixed`, and `Security` as `<Section>: none`. Build the coverage ledger
+   `docs/evidence/coverage-<version>.tsv` in the same commit: one row per non-merge
+    commit in the window that touches `src/`, `tests/`, or `Cargo.toml`, mapped to an
+    entry bullet or to an `internal:` reason. The prep commit itself needs no row. The
+    ledger format and the structural rules live in `docs/process/VERIFICATION.md`.
 4. Update the README release claim. It names the tag, never HEAD.
 5. Run `scripts/release-check.ps1 -Prepare` and require PASS. It checks the version, tag,
    changelog, README claim, known stale phrases, `cargo doc` warnings, the webui fixture
-   pin, and that public docs carry no machine paths. In `-Prepare`
-   mode the README claim must name the version being prepared.
+   pin, the changelog coverage ledger, and that public docs carry no machine paths. In `-Prepare`
+   mode the README claim must name the version being prepared. A hotfix prepare passes
+   `-CoverageTag <tag>` to `scripts/release-check.ps1`, because the crate version cannot
+   carry the fourth tag segment.
 6. Create the annotated tag (`v<major>.<minor>.<patch>` or the hotfix form
    `v<major>.<minor>.<patch>.<hotfix>`).
 7. Run `scripts/release-check.ps1` without `-Prepare` and require PASS. It confirms the
@@ -138,8 +146,9 @@ A release is a task with acceptance criteria. Run the steps in this order:
 8. Record the cardless preflight in the release evidence directory, all green: the full
    cardless gate at the release commit (`docs/process/VERIFICATION.md`),
    `scripts/release-check.ps1` without `-Prepare`, `node scripts/check-doc-facts.mjs`,
-   and `scripts/check-onboarding.ps1`. Request the operator card window only after this
-   record exists (operator ruling 2026-12-08).
+   `node scripts/check-changelog-coverage.mjs`, and `scripts/check-onboarding.ps1`.
+   Request the operator card window only after this record exists
+   (operator ruling 2026-12-08).
 9. Feature release (`x.y.0`) only: run the release card suite in a freed window
     (`release-card/run.ps1 -Version <tag>` from the private handoff repository) and
     require every leg to PASS or be named BLOCKED with its reason. Patch releases are
@@ -202,6 +211,10 @@ proves it.
 Rules:
 
 - No tag without a changelog entry and a matching version.
+- No tag while the changelog coverage check fails: every non-merge window commit needs a
+  coverage ledger row, and the entry must hold the structure the check enforces. The leg
+  runs inside `scripts/release-check.ps1` and in the tag facts run
+  (`docs/process/VERIFICATION.md`).
 - Commits after a release are unreleased. The README release claim moves only with the
   next tag.
 - `scripts/release-check.ps1 -SkipDoc` skips only the `cargo doc` leg. The release check

@@ -27,6 +27,13 @@
 #  10. Release facts agree across Cargo.toml, CHANGELOG.md, README.md,
 #      docs/reference/COMPATIBILITY.md, the webui fixture, and
 #      scripts/make-public-asset.ps1 (node scripts/check-doc-facts.mjs).
+#  11. Changelog coverage and entry structure (node
+#      scripts/check-changelog-coverage.mjs): every non-merge commit in the window
+#      from the previous tag carries a coverage ledger row, and the entry holds the
+#      ruled structure. A tag whose tree predates that script reports its own SKIP.
+#      -CoverageTag <tag> forwards --tag <tag> for a hotfix prepare, where the
+#      crate version cannot carry the fourth segment. Rule home:
+#      docs/process/VERIFICATION.md ("The tag facts run").
 #
 # Exit 0 only when every check passes.
 #
@@ -37,7 +44,8 @@
 param(
   [switch]$Prepare,
   [switch]$SkipDoc,
-  [string]$CompareTag
+  [string]$CompareTag,
+  [string]$CoverageTag
 )
 
 $ErrorActionPreference = 'Continue'
@@ -325,6 +333,22 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   $factsCode = $LASTEXITCODE
   if ($factsOutput) { Write-Output $factsOutput }
   Report ($factsCode -eq 0) "release facts agree (node scripts/check-doc-facts.mjs)"
+}
+
+# 11. Changelog coverage and entry structure. The node tool owns the rules and prints
+#     its own verdict per rule; its output is reported verbatim. It derives the release
+#     under check from the tag on HEAD or from the crate version, so -Prepare needs no
+#     flag. A hotfix prepare passes -CoverageTag, because Cargo.toml stays three-part.
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+  Report $false "node not on PATH (scripts/check-changelog-coverage.mjs cannot run)"
+} else {
+  $coverageArgs = @((Join-Path $PSScriptRoot 'check-changelog-coverage.mjs'))
+  if ($CoverageTag) { $coverageArgs += @('--tag', $CoverageTag) }
+  $global:LASTEXITCODE = -1
+  $coverageOutput = (& node @coverageArgs 2>&1 | Out-String).Trim()
+  $coverageCode = $LASTEXITCODE
+  if ($coverageOutput) { Write-Output $coverageOutput }
+  Report ($coverageCode -eq 0) "changelog coverage and entry structure agree, or the tag predates the leg (node scripts/check-changelog-coverage.mjs)"
 }
 
 if ($script:allPass) {

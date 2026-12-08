@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer, release-operator]
 source_of_truth_for: [gate, evidence]
-last_reviewed: 2026-11-13
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -75,18 +75,46 @@ This run is neither the cardless gate nor the card gate. It is a release-automat
 facts check, and it is cardless: no card tests, no model loads, no engine start, and
 no port bind.
 
-- Tag push: the job runs `node scripts/check-doc-facts.mjs` and
+- Tag push: the job runs `node scripts/check-doc-facts.mjs`,
+  `node scripts/check-changelog-coverage.mjs`, and
   `scripts/release-check.ps1` without `-Prepare`, so the pushed tag must already
-  agree with the release facts.
+  agree with the release facts and its entry must cover its commit window.
 - Release published: a guard fails a release that carries zero assets. A published
   release must carry an artifact.
 - The workflow log is the record. The run needs no private evidence record, and
   it never substitutes for a card gate verdict.
 
+The changelog coverage leg enforces the changelog entry policy at every tag. It reads the
+window from the previous tag to the tag, over the non-merge commits that touch `src/`,
+`tests/`, or `Cargo.toml`. `Cargo.lock` stays outside the window. The leg fails when:
+
+- a window commit has no coverage ledger row, or a ledger row names a commit outside
+  the window;
+- the ledger file is missing, malformed, or repeats a commit;
+- the entry for the tag has no `Upgrade urgency:` line;
+- the entry for the tag carries no bullet;
+- the entry uses a section name outside the Keep a Changelog set, or a `### Internal`
+  section;
+- the entry omits one of `Added`, `Changed`, `Fixed`, and `Security` without declaring
+  it as `<Section>: none`;
+- a ledger row marked `breaking` yes has no bullet that contains the word `breaking`;
+- a `## Unreleased` section, or the bracketed `## [Unreleased]` spelling, still holds
+  content at tag time.
+
+The ledger is a tab-separated file with three columns: the commit hash, the marker
+(`bullet: <label>` or `internal: <reason>`), and `breaking` as `yes` or `no`. The release
+prep commit is exempt: when its only change to `Cargo.toml` is the version line of the
+release under check, it needs no row, because it cannot name its own hash. The ledger lives
+in the public tree at `docs/evidence/coverage-<version>.tsv`, because the tag run must read
+it. A maintainer keeps the private run record beside the release evidence. Two states print
+a `SKIP` line with a named reason instead of PASS or FAIL: a tag whose tree predates this
+script, and a tree that sits on no tag while its derived tag is already shipped. A `SKIP`
+line is never a PASS. The script owns the exact rules; this section describes them.
+
 | Run | Trigger | What it proves |
 |---|---|---|
 | Cardless gate | every push, pull request, and local run | code and docs pass the cardless commands above |
-| Tag facts | `v*` tag push, release published | release facts agree and a published release carries an artifact |
+| Tag facts | `v*` tag push, release published | release facts agree, the entry covers its window, and a published release carries an artifact |
 | Card gate | operator-freed window only | card behavior |
 
 ## The release card gate
@@ -163,6 +191,7 @@ Rules:
 | Doc-test | inside `cargo test` | cardless gate |
 | Web UI DOM stub | the node command above | cardless gate |
 | Release-sums falsifier | `scripts/check-release-sums.test.mjs` | cardless gate |
+| Changelog coverage | `scripts/check-changelog-coverage.mjs` | release check and tag facts |
 | Card suite | operator-run package | operator-freed window only |
 
 The commands print their own counts.
