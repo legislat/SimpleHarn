@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, maintainer]
 source_of_truth_for: [release history]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: release
 ---
 
@@ -38,6 +38,9 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
   (`512MiB`, `1.5G`, or a bare byte count) or the word `auto`. The launch
   stamp folds the declared capacity into the profile identity, so an edit
   still voids a stored engine figure.
+- The witness device index is a config key: `device_index` (default `0`)
+  scopes both the NVML device and `nvidia-smi -i`. An out-of-range index
+  fails closed at boot, and the value is stamped on write-back.
 
 ### Changed
 
@@ -64,6 +67,29 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
   envelope. The job row carries the receipt `port` and `serve_id` when the
   install had them. A client that needs readiness polls the row; no client
   must hold the connection open until the engine serves.
+- A Windows console Ctrl+C or Ctrl+Break requests the same clean shutdown the
+  tray Exit uses, so the harness unwinds through the bounded shutdown watch
+  instead of taking the OS hard stop. Ctrl+Close still takes the OS default;
+  the kill-on-close job reaps the engines either way.
+- A held engine port is refused before spawn, naming the holder, instead of
+  failing later inside the engine start.
+- The admission gate carries the ruled same-slot pre-refusal and the witness
+  fail-closed guards: a non-finite or negative witness reading refuses before
+  any spawn, and an unreachable need names its protected holder before any
+  release.
+- A timed-out fit probe retries once inside a 30 s deadline, and the probe
+  result carries the failure class.
+- The NInfer memory report books the `weights ready` line plus the split
+  rank/device runtime figure as weights plus runtime, and keeps host lines out
+  of the booking.
+
+Tag: `v1.6.0`. Commit: `d0110ff` (release prep). Artifacts (published):
+`simpleharn.exe` SHA256
+`FF3FBFB7F85C1511EEC990E7A67E2E6A0CF80D4D2E0AFEAEDAEA86823668CDDF`, zip
+`SimpleHarn-1.6.0-win-x64.zip` SHA256
+`808DBD73E8441D3BE283B53F67B0141FE4298A0849BDC2AF7A288EEA4126A4B8`, linux
+`SimpleHarn-1.6.0-linux-x64.tar.gz` SHA256
+`9483bcfce412aa37374eb2b38f897200a726c7553b8475a884a918fc93c4b7e5`.
 
 ## v1.5.2 - 2026-11-25
 
