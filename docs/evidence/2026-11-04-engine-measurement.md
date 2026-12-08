@@ -5,7 +5,7 @@ status: active
 audience: [maintainer, reviewer]
 source_of_truth_for: [engine VRAM surface measurements, 2026-11-04]
 last_reviewed: 2026-11-05
-review_trigger: release
+review_trigger: on-edit
 ---
 
 # Engine measurement card capture - 2026-11-04

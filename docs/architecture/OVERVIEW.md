@@ -4,14 +4,14 @@ owner: operator
 status: active
 audience: [contributor, agent, architect]
 source_of_truth_for: [current architecture]
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release, new-decision
 ---
 
 # OVERVIEW.md
 
 Up: `docs/DOCS_README.md`. This file describes the architecture as shipped,
-last verified against `src/` and `Cargo.toml` on 2026-11-22 and editorially
+last verified against `src/` and `Cargo.toml` on 2026-12-08 and editorially
 reviewed on 2026-11-06. Binding rules live in
 `docs/architecture/DOCTRINE.md`; rulings and rationale live in
 `docs/architecture/DECISIONS.md`. This file summarizes and links; it does not

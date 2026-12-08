@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [architect, agent]
 source_of_truth_for: [settled and deferred decisions]
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-08
 review_trigger: new-decision, release
 ---
 

@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor]
 source_of_truth_for: []
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-08
 review_trigger: release, quarterly
 ---
 
@@ -39,7 +39,7 @@ repository, no card, no model, and no engine.
    "1.88"` in `Cargo.toml`. Install PowerShell 7 to run the gate script.
 2. Run `pwsh scripts/gate.ps1`. It runs the build, the tests, clippy, the
    format check, the web UI DOM test, and the doc, instruction, comment, path,
-   knob, and release-sum checks. It starts no engine and loads no model.
+   knob, task, and release-sum checks. It starts no engine and loads no model.
    `docs/process/VERIFICATION.md` owns the command list.
 3. Open a pull request. CI runs the same gate on every pull request in the
    `gate` job. The `msrv`, `msrv-linux`, `linux`, and `deny` jobs run on every

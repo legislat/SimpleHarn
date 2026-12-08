@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [troubleshooting and failure diagnosis]
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 

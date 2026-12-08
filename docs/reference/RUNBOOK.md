@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [operator, user, agent]
 source_of_truth_for: [operator recovery procedures]
-last_reviewed: 2026-11-08
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 

@@ -25,11 +25,16 @@
 //   8. Semantic cross-check: every measured_attribution wire variant parsed by
 //      src/model/mod.rs (the BadAttribution error string) is listed on the
 //      measured_attribution line of docs/reference/API.md.
+//   9. Review freshness (2026-12-08 ruling): a doc whose review_trigger names
+//      release must carry a last_reviewed date at or after the latest v* tag's
+//      date. A tree without git or tags skips the rule. Frozen snapshots under
+//      docs/evidence/ carry review_trigger: on-edit and are not checked.
 // Not scanned: handoff/* (local), archive/ and base-archive/ (frozen). The
 // frozen pages inside docs/archive/ are not scanned either; only its README,
 // the archive index itself, is a durable checked document.
 
 import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -360,6 +365,16 @@ if (indexText !== "") {
   }
 }
 
+// 9. Review freshness. The latest release tag sets the since date. A tree
+// without git or a v* tag skips the rule, so a public clone and a fixture run
+// never fail on it.
+const gitQuiet = (args) => {
+  const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8" });
+  return result.error || result.status !== 0 ? "" : (result.stdout || "").trim();
+};
+const latestTag = gitQuiet(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"]);
+const latestTagDate = latestTag ? gitQuiet(["log", "-1", "--format=%cs", latestTag]) : "";
+
 for (const rel of docs) {
   const text = readFileSync(join(ROOT, rel), "utf8");
   const entries = parseLines(text);
@@ -379,6 +394,29 @@ for (const rel of docs) {
       for (const e of entries) {
         if (!e.inFence && e.line.includes("DRAFT")) {
           fail(rel, e.n, "literal DRAFT in a doc whose status is active");
+        }
+      }
+    }
+
+    // 9. Review freshness: a release-triggered doc reviewed before the latest
+    // tag fails, and a release-triggered doc with no checkable date fails too.
+    // The date is a string compare; both sides are YYYY-MM-DD.
+    if (latestTagDate) {
+      const trigger = fm.keys.get("review_trigger") || "";
+      const reviewed = fm.keys.get("last_reviewed") || "";
+      if (/release/i.test(trigger)) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(reviewed)) {
+          fail(
+            rel,
+            1,
+            `last_reviewed "${reviewed}" is not a YYYY-MM-DD date; a release-triggered doc needs a checkable date`
+          );
+        } else if (reviewed < latestTagDate) {
+          fail(
+            rel,
+            1,
+            `last_reviewed ${reviewed} predates the latest release tag ${latestTag} (${latestTagDate}); review the doc and bump the date`
+          );
         }
       }
     }

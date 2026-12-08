@@ -5,7 +5,7 @@ status: historical
 audience: [architect, agent]
 source_of_truth_for: []
 last_reviewed: 2026-11-06
-review_trigger: release
+review_trigger: on-edit
 ---
 
 # SimpleHarn - Design Decomposition (rewrite)

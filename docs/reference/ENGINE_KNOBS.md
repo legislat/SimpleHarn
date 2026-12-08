@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer]
 source_of_truth_for: [engine adapter knob manifests]
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-08
 review_trigger: engine-adapter-change, release
 ---
 

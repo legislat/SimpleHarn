@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent, architect]
 source_of_truth_for: [documentation routing]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: release, quarterly, new-decision
 ---
 
@@ -93,7 +93,7 @@ is durable and belongs in this tree.
 | [DOCTRINE.md](architecture/DOCTRINE.md) | One-page binding invariants; every agent must carry it | active |
 | [DECISIONS.md](architecture/DECISIONS.md) | Full ruling ledger: LOCKED / DEFERRED / DELIVERED / DATED RULINGS (single home) | active |
 | [OVERVIEW.md](architecture/OVERVIEW.md) | Current architecture, modules, data flow | active |
-| [DEFERRED-IDEAS.md](architecture/DEFERRED-IDEAS.md) | Design notes for Berth items: B8 warm-during-release spike (measurement open), B9 priority classes, B10 restart reconciliation; no rulings | active |
+| [DEFERRED-IDEAS.md](architecture/DEFERRED-IDEAS.md) | Design notes for Berth items: B8 warm-during-release spike (closed 2026-12-08; stays built, off by default), B9 priority classes, B10 restart reconciliation; no rulings | active |
 
 ### docs/reference/
 
@@ -161,6 +161,11 @@ style.
 - Quarterly review: every durable document is reviewed each quarter; update
   its `last_reviewed`. New decisions and new engines trigger immediate review
   of the affected overview.
+- Review trigger values: `release` means the document is re-reviewed at every
+  release, so its `last_reviewed` must be at or after the latest tag's date
+  (`check-docs` rule 9). `on-edit` means the document is a frozen record whose
+  facts change only by a new edit; a release does not reopen it. Dated evidence
+  snapshots and the historical `DESIGN.md` carry `on-edit`.
 - Archive rule: a superseded durable project document moves to
   `docs/archive/` with a status banner, never silently deleted. A superseded
   page is listed in [docs/archive/README.md](archive/README.md).
@@ -191,5 +196,9 @@ style.
   `src/model/mod.rs` must name the same variants, and every one of those
   variants must appear on the `measured_attribution` line of
   [docs/reference/API.md](reference/API.md).
+- One freshness cross-check exists (`check-docs` rule 9): a document whose
+  `review_trigger` names `release` fails when its `last_reviewed` date predates
+  the latest `v*` tag's date, or when that date is not a checkable
+  `YYYY-MM-DD` value. A tree without git or tags skips the rule.
 - Durable docs state commands and invariants, not volatile counts or file
   line numbers; dated numbers live in evidence.

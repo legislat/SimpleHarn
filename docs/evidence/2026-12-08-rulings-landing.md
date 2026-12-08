@@ -5,7 +5,7 @@ status: historical
 audience: [maintainer, reviewer]
 source_of_truth_for: [2026-12-08 errata, gate-tier and preflight ruling landing runs]
 last_reviewed: 2026-12-08
-review_trigger: release
+review_trigger: on-edit
 ---
 
 # Rulings of 2026-12-08 - landing record

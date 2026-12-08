@@ -1,5 +1,6 @@
 # xolotl row template. Required keys: xolotl_python, xolotl_launcher,
-# xolotl_cwd, xolotl_exe, xolotl_tokenizer, and xolotl_args. All paths below
+# xolotl_cwd, xolotl_exe, xolotl_tokenizer, serve_model, and load_timeout
+# (600 seconds or more). Optional: xolotl_args. All paths below
 # are PLACEHOLDERS: replace them with real absolute paths before copying this
 # file into ModelConf. The harness renders and stages its own serve profile
 # from these keys; the manual serve JSON is a value source, never a launch

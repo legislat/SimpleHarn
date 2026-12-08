@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [handoff protocol]
-last_reviewed: 2026-11-05
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release, quarterly
 ---
 
@@ -111,7 +111,8 @@ use the same physical device as the working tree.
 - Back up the handoff repository clone, `ModelConf/`, and the active config file
   (`simpleharn.json`).
 - Exclude `target/`, `logs/`, and build artifacts. The frozen `archive/` and
-  `base-archive/` trees are preserved in Git.
+  `base-archive/` trees are local-only and absent from Git. Keep them on the
+  backup medium.
 - Cadence: at each handoff checkpoint: before ending a session, before a card window, and
   before a release.
 - Retention: keep the 14 newest dated snapshots. At each checkpoint, prune older snapshots

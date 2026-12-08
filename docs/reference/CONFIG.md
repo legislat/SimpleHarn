@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [harness configuration keys, category eviction rules]
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 

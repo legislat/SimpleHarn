@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user]
 source_of_truth_for: [example model row set]
-last_reviewed: 2026-11-09
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
@@ -41,7 +41,7 @@ Required keys per engine (schema: `docs/reference/MODELS.md`):
 | `strata` | `strata_exe`, `serve_model`, `strata_tokenizer` |
 | `basalt` | `model` (an absolute `.basalt` pack), `serve_model`, `basalt_python`, `basalt_cwd`, `basalt_exe` |
 | `maya` | `maya_python`, `maya_cwd`, `maya_config`, `serve_model`, `load_timeout` (300 s or more) |
-| `xolotl` | `xolotl_python`, `xolotl_launcher`, `xolotl_cwd`, `xolotl_exe`, `xolotl_tokenizer`, `xolotl_args` |
+| `xolotl` | `xolotl_python`, `xolotl_launcher`, `xolotl_cwd`, `xolotl_exe`, `xolotl_tokenizer`, `serve_model`, `load_timeout` (600 s or more) |
 | `ninfer` | `ninfer_image`, `ninfer_container`, `ninfer_model_name`, `ninfer_artifact`, `ninfer_model_roots` |
 | `foreign` | `foreign_exe`, `foreign_args` (the line must carry `{host}` and `{port}`; the config must set `allow_foreign_engine: true`) |
 

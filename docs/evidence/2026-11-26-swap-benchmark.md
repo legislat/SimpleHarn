@@ -5,7 +5,7 @@ status: active
 audience: [user, contributor]
 source_of_truth_for: [measured swap figures per engine]
 last_reviewed: 2026-11-26
-review_trigger: release, behavior-change
+review_trigger: on-edit
 ---
 
 # Swap benchmark, one card, 2026-11-26

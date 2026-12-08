@@ -28,6 +28,7 @@ node scripts/check-instructions.mjs
 node scripts/check-comments.mjs -Fail
 node scripts/check-test-paths.mjs
 node scripts/check-engine-knobs.mjs
+node scripts/check-tasks.mjs
 node scripts/check-release-sums.test.mjs
 ```
 
@@ -38,6 +39,11 @@ node scripts/check-release-sums.test.mjs
 - A gate line that omits one of these commands is stale.
 - The gate must not start an engine and must not load a model.
 - The gate runs from any session, including a served session.
+- `node scripts/check-tasks.mjs` validates the private task files when the handoff
+  root is present, and skips cleanly on a public clone.
+- `node scripts/check-docs.mjs` also fails a durable doc whose `review_trigger`
+  names `release` when its `last_reviewed` date predates the latest release tag.
+  A tree with no tags skips the rule.
 
 `scripts/gate.ps1` is the executable form of this list. The script is authoritative and
 this list describes it. A gate change needs an operator-approved change to this file

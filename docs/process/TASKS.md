@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [task lifecycle, task schema]
-last_reviewed: 2026-11-10
+last_reviewed: 2026-12-08
 review_trigger: behavior-change, release
 ---
 
