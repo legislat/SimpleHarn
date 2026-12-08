@@ -17,7 +17,17 @@ three-part (see `docs/process/GIT_WORKFLOW.md`).
 
 Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 
+Entry policy: an entry records user-visible impact — behavior, config keys, API
+shape, artifact health. Internal work (review sweeps, test moves, doc gates,
+process changes) stays out; the decision ledger and the commit log hold it.
+Every release names its upgrade urgency, and a breaking change is named as one.
+The GitHub release body renders from the version entry.
+
 ## v1.6.0 - 2026-12-07
+
+Upgrade urgency: HIGH for Linux and headless deployments — every earlier Linux
+artifact bound its listeners and exited at uptime zero (see Fixed). Recommended
+for Windows users.
 
 ### Added
 
@@ -71,8 +81,6 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
   tray Exit uses, so the harness unwinds through the bounded shutdown watch
   instead of taking the OS hard stop. Ctrl+Close still takes the OS default;
   the kill-on-close job reaps the engines either way.
-- A held engine port is refused before spawn, naming the holder, instead of
-  failing later inside the engine start.
 - The admission gate carries the ruled same-slot pre-refusal and the witness
   fail-closed guards: a non-finite or negative witness reading refuses before
   any spawn, and an unreachable need names its protected holder before any
@@ -82,6 +90,31 @@ Rule: no tag without a dated entry here and a matching `Cargo.toml` version.
 - The NInfer memory report books the `weights ready` line plus the split
   rank/device runtime figure as weights plus runtime, and keeps host lines out
   of the booking.
+
+### Fixed
+
+- Headless and no-tray builds dropped the only shutdown sender before the run,
+  so they bound every listener and exited `SUCCESS` at uptime zero. This
+  affected every Linux artifact shipped before this release (nine tarballs).
+  The sender now lives for the whole run, the packaged Linux binary and a
+  headless Windows build are served and signalled in the release pipeline
+  before they ship, and the smoke fails by name if the serve was a drain-window
+  illusion.
+- A tray-feature binary whose tray cannot be built now logs the failure and
+  keeps serving headless instead of exiting after a brief serve.
+- A shutdown stuck in blocking I/O now exits within a 15 s deadline instead of
+  hanging while its children live under the job handle.
+- The Origin and JSON content-type gates cover every non-safe method: a
+  PUT/DELETE with a cross-site Origin answers `403` and a non-JSON body answers
+  `415` instead of reaching the token stage.
+- The bind-posture re-check is a real release check: a non-loopback bind without
+  a token fails boot in every build instead of a debug-only assert.
+- `--config` is refused for the llama engine in every spelling through the
+  engine args.
+- A held engine port is refused before spawn, naming the holder, instead of
+  failing later inside the engine start.
+- Config and row publication retry a transient Windows sharing lock (3
+  attempts, 25 ms) instead of reporting a false `RenameFailed`.
 
 Tag: `v1.6.0`. Commit: `d0110ff` (release prep). Artifacts (published):
 `simpleharn.exe` SHA256
