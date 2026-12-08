@@ -5,7 +5,7 @@ status: active
 audience: [architect, contributor, agent]
 source_of_truth_for: [ideas held for later: priority classes, restart reconciliation, B8 warm-during-release spike note]
 last_reviewed: 2026-11-05
-review_trigger: new-decision, B8 card measurement, an operator decision to promote an idea
+review_trigger: new-decision, an operator decision to promote an idea
 ---
 
 # DEFERRED-IDEAS.md
@@ -21,8 +21,9 @@ no tier, and no build follows from them. A note here is a thought kept for
 later, not a plan. Promote one only with a new operator decision. The third
 note (B8) records the spike the ruling of 2026-11-04 folded into the next card
 run: its mechanism is built behind the off-by-default `prefetch_on_release`
-knob, and the note keeps the measurement and the keep-or-remove decision it
-waits for.
+knob. The note closed by operator decision on 2026-12-08: no measurement is
+collected and no enable intent exists; a future enable needs a new task and
+its own measurement.
 
 ## 1. B9 - Priority classes (hook design only)
 
@@ -173,8 +174,10 @@ Design note only. No implementation exists, and none is approved.
 
 ## 3. B8 - Warm the incoming engine during the release wait (spike)
 
-The mechanism is built and cardless-tested. It waits for the measurement
-below. No ruling exists on keeping, removing, or changing its default.
+The mechanism is built and cardless-tested. Closed by operator decision on
+2026-12-08: the timing measurement is not collected and no enable intent
+exists. The mechanism stays built and off by default; a future enable needs a
+new task and its own measurement.
 
 ### Why it can help
 
@@ -218,7 +221,7 @@ below. No ruling exists on keeping, removing, or changing its default.
   48 GiB, read-rate bound — and the Exit signal path itself stays
   synchronous. No cancellation plumbing was added.
 
-### What the card run must measure
+### Measurement plan (not run; kept for a future enable)
 
 - Run the same swap sequence with the knob off, then on. Compare the reload
   time of the incoming model per swap, and read the `prefetch` lines for
@@ -235,6 +238,6 @@ below. No ruling exists on keeping, removing, or changing its default.
 - Time a tray Exit during a knob-on warm. Teardown joins the remaining
   read; the measured delay decides whether the documented bound is
   acceptable or needs a ruling (review B8R-03).
-- Judge per model, not per box. The keep-or-remove ruling belongs to the
-  operator after these numbers exist.
+- Judge per model, not per box. The keep-or-remove ruling is closed: the
+  spike stays built and off by default (operator decision 2026-12-08).
 
