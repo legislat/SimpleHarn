@@ -118,6 +118,7 @@ is durable and belongs in this tree.
 | [v1.3.2-card-run.md](evidence/v1.3.2-card-run.md) | v1.3.2 Project Maya engine card proof | historical |
 | [2026-11-04-engine-measurement.md](evidence/2026-11-04-engine-measurement.md) | Engine VRAM surface measurements (cited as current by MODELS.md) | active |
 | [2026-11-26-swap-benchmark.md](evidence/2026-11-26-swap-benchmark.md) | Swap benchmark per engine (cold load / warm swap / release) | active |
+| [2026-12-08-rulings-landing.md](evidence/2026-12-08-rulings-landing.md) | Landing record for the 2026-12-08 errata, gate-tier and preflight rulings | historical |
 
 ### examples/
 
