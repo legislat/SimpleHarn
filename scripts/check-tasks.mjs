@@ -132,6 +132,31 @@ function checkFile(name) {
 }
 
 const failures = [];
+// Queue rows: docs/process/TASKS.md "Queue row". Only the measurable part:
+// a 500-character cap, at most one commit hash on a DONE row, and the
+// P<N> - [<class>] prefix on an open row that names a task file.
+function checkChecklist() {
+  const file = join(HANDOFF, "PENDING_CHECKLIST.md");
+  if (!existsSync(file)) return [];
+  const rowFailures = [];
+  readFileSync(file, "utf8").split(/\r?\n/).forEach((line, index) => {
+    const m = line.match(/^- \[([ xX])\]/);
+    if (!m) return;
+    const n = index + 1;
+    if (line.length > 500) {
+      rowFailures.push(`PENDING_CHECKLIST.md:${n}: row longer than 500 characters (${line.length})`);
+    }
+    if (m[1].toLowerCase() === "x") {
+      const hashes = line.match(/`[0-9a-f]{7,40}`/g) || [];
+      if (hashes.length > 1) {
+        rowFailures.push(`PENDING_CHECKLIST.md:${n}: a DONE row names more than one commit hash`);
+      }
+    } else if (line.includes("file: tasks/") && !/- P[0-3] - \[[SRCO]\] - /.test(line)) {
+      rowFailures.push(`PENDING_CHECKLIST.md:${n}: an open row lacks the P<N> - [<class>] prefix`);
+    }
+  });
+  return rowFailures;
+}
 const conforming = [];
 for (const name of names) {
   const fileFailures = checkFile(name);
@@ -146,6 +171,7 @@ if (!STRICT) {
     console.log(`check-tasks: WARN tasks/${name}: listed but conforms; remove the entry`);
   }
 }
+failures.push(...checkChecklist());
 for (const f of failures) console.log(f);
 if (failures.length > 0) {
   console.log(`check-tasks: FAIL (${failures.length})`);

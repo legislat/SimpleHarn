@@ -164,8 +164,13 @@ The queue index lives in `handoff/PENDING_CHECKLIST.md`. One row per task, one l
 - [ ] TASK-<ID> - P<N> - [<class>] - <readiness> - <one-line goal> - owner: <who> - file: tasks/<ID>.md
 ```
 
-The queue carries no commit hashes, no test counts, and no narratives. Those live in the
-task file or in evidence.
+The queue carries no test counts and no narratives; those live in the task file or in
+evidence. A DONE row may name one landing commit hash and one verdict token, so the row
+still points at its landing. The class and readiness fields are required on a row while
+the task is open. A row is at most 500 characters.
+
+`check-tasks` checks the measurable part: the row length, at most one commit hash on a
+DONE row, and the `P<N> - [<class>]` prefix on an open row that names a task file.
 
 A DONE row stays in the queue index for at most 2 days (operator rule,
 2026-11-26). Older DONE rows move to `handoff/archive/CHECKLIST_ARCHIVE.md`
