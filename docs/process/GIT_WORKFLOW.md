@@ -151,7 +151,8 @@ A release is a task with acceptance criteria. Run the steps in this order:
 8. Record the cardless preflight in the release evidence directory, all green: the full
    cardless gate at the release commit (`docs/process/VERIFICATION.md`),
    `scripts/release-check.ps1` without `-Prepare`, `node scripts/check-doc-facts.mjs`,
-   `node scripts/check-changelog-coverage.mjs`, and `scripts/check-onboarding.ps1`.
+   `node scripts/check-changelog-coverage.mjs`, `scripts/check-onboarding.ps1`, and the
+   `scripts/health-report.ps1` output.
    Request the operator card window only after this record exists
    (operator ruling 2026-12-08).
 9. Feature release (`x.y.0`) only: run the release card suite in a freed window

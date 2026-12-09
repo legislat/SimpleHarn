@@ -140,6 +140,8 @@ These checks are not part of the cardless gate. Run them on the named schedule:
 - Release and weekly: `scripts/check-onboarding.ps1` clones the repository to a temp
   directory and verifies the durable onboarding path and its links.
 - Cycle start: `scripts/health-report.ps1` prints the read-only process health report.
+  Every release preflight runs it too, and the release record keeps the output
+  (`docs/process/GIT_WORKFLOW.md` step 8).
 
 Record each run as `evidence/<YYYY-MM-DD>-<slug>/` under the private handoff root
 that `AGENTS.md` section 2 resolves. A public clone has no such directory (see
