@@ -159,7 +159,7 @@ Install the gate toolchain once per Linux host:
 - PowerShell 7: `sudo snap install powershell --classic` (runs the gate and release
   scripts).
 - Tray libraries: `sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev`
-  (the `--features tray` gate leg).
+  (tray build and runtime).
 - GitHub CLI: `sudo apt-get install -y gh` (CI and release checks).
 - Handoff root: set `SIMPLEHARN_HANDOFF` to the private handoff clone; the checkers
   also accept a sibling `../SimpleHarn_handoff` directory.
