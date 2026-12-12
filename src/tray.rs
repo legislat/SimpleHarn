@@ -52,6 +52,7 @@ const TRAY_ICON_GRAY: &[u8] = include_bytes!("assets/tray_gray.rgba");
 /// Status refresh cadence.
 const REFRESH_MS: u32 = 2_000;
 /// `CREATE_NO_WINDOW`: opening the Web UI must not flash a console (defect E5).
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long one status fetch may hold the pump: same number as the
 /// cadence on purpose, so a wedged actor costs at most one tick instead of the icon.
