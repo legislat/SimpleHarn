@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: agent
 source_of_truth_for: [agent behavior, routing]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-12
 review_trigger: behavior-change, release, new-decision
 ---
 
@@ -33,8 +33,8 @@ pointed to, never copied here.
 Every session, including a resumed one:
 
 1. `AGENTS.md` (this file)
-2. Resolve the handoff root (`SIMPLEHARN_HANDOFF`, then `..\SimpleHarn_handoff`, then a
-   legacy `handoff\`); read `<root>/HANDOFF.md` (live snapshot and next task)
+2. Resolve the handoff root (`SIMPLEHARN_HANDOFF`, then the sibling `../SimpleHarn_handoff`, then a
+   legacy `handoff/`); read `<root>/HANDOFF.md` (live snapshot and next task)
 3. `<root>/PENDING_CHECKLIST.md` (queue index)
 4. `<root>/tasks/<ID>.md` (task file, if present)
 5. `docs/architecture/DOCTRINE.md` (binding invariant card)

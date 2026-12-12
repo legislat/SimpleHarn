@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor]
 source_of_truth_for: []
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-12
 review_trigger: release, quarterly
 ---
 
@@ -36,7 +36,10 @@ repository, no card, no model, and no engine.
 
 1. Clone the repository. Install the toolchains CI uses: Rust 1.98.1 and
    Node.js 24. The crate minimum supported Rust version is `rust-version =
-   "1.88"` in `Cargo.toml`. Install PowerShell 7 to run the gate script.
+   "1.88"` in `Cargo.toml`. Install PowerShell 7 to run the gate script. On
+   Linux, also install the gate toolchain and tray libraries listed under
+   Platform in `docs/process/ENGINEERING.md`; the `--features tray` gate leg
+   needs them.
 2. Run `pwsh scripts/gate.ps1`. It runs the build, the tests, clippy, the
    format check, the web UI DOM test, and the doc, instruction, comment, path,
    knob, task, and release-sum checks. It starts no engine and loads no model.

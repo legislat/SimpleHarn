@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor, agent]
 source_of_truth_for: [how code is written]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-12
 review_trigger: behavior-change, release, quarterly
 ---
 
@@ -145,16 +145,44 @@ Verification:
   Documented product defaults in README/reference and exact quoted decisions are allowed.
 - Never log prompts, completions, or key material into a shared artifact.
 
-## Platform (Windows, PowerShell 5.1)
+## Platform (Linux development host, Windows release)
+
+The primary development host is Linux (Ubuntu 26.10). Windows stays the shipping
+target with the tray; the Linux artifact is headless. The cardless gate still builds
+`--features tray`, so the Linux host carries the tray system libraries.
+
+Install the gate toolchain once per Linux host:
+
+- Rust: `rustup toolchain install 1.98.1 1.88.0` (`1.98.1` is the pinned build
+  toolchain, `1.88.0` the MSRV CI leg).
+- Node.js 24: `sudo apt-get install -y nodejs` (runs the doc and DOM checkers).
+- PowerShell 7: `sudo snap install powershell --classic` (runs the gate and release
+  scripts).
+- Tray libraries: `sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev`
+  (the `--features tray` gate leg).
+- GitHub CLI: `sudo apt-get install -y gh` (CI and release checks).
+- Handoff root: set `SIMPLEHARN_HANDOFF` to the private handoff clone; the checkers
+  also accept a sibling `../SimpleHarn_handoff` directory.
+
+Linux shell rules:
+
+- Command chains use `&&`; scripts start with `set -euo pipefail` and quote paths.
+- Do not carry PowerShell 5.1 syntax into shell scripts, or shell syntax into
+  PowerShell 5.1 scripts.
+
+Windows rules (PowerShell 5.1):
 
 - Command chains use `; if ($?) { ... }`; PowerShell 5.1 has no `&&`.
+- Invoke `curl` as `curl.exe` (the alias is not curl); `netsh` emits UTF-16LE, so decode
+  explicitly.
+- Scripts must not assume `rg` is on PATH; use the editor search tools or `Select-String`.
+
+File rules (both hosts):
+
 - Write docs and source as UTF-8 without BOM. Write new or edited text in docs and
   scripts as ASCII only, unless a test intentionally exercises multibyte input.
   Typographic characters that already exist in older files stay until that file is next
   rewritten.
-- Invoke `curl` as `curl.exe` (the alias is not curl); `netsh` emits UTF-16LE, so decode
-  explicitly.
-- Scripts must not assume `rg` is on PATH; use the editor search tools or `Select-String`.
 
 ## Dependency policy
 

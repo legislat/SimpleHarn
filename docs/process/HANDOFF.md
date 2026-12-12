@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [handoff protocol]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-12
 review_trigger: behavior-change, release, quarterly
 ---
 
@@ -15,8 +15,8 @@ contains the protocol only. It holds no live state.
 
 The live layer is the private repository `legislat/SimpleHarn_handoff`. Below,
 `handoff/` names its root; the code repository reaches it through the
-`SIMPLEHARN_HANDOFF` variable, then the sibling `..\SimpleHarn_handoff`, then a
-legacy `handoff\`. The root `HANDOFF.md` is the live snapshot.
+`SIMPLEHARN_HANDOFF` variable, then the sibling `../SimpleHarn_handoff`, then a
+legacy `handoff/`. The root `HANDOFF.md` is the live snapshot.
 `docs/process/TASKS.md` owns the task lifecycle and the task file template. The
 gate lives in `docs/process/VERIFICATION.md`. This file points to them and does
 not repeat them.
