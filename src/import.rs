@@ -127,6 +127,14 @@ const STRATA_LANE: ImportLane = ImportLane {
             row_key: "strata_uncensored",
         },
         KnobMap {
+            profile_key: "aliases",
+            row_key: "strata_aliases",
+        },
+        KnobMap {
+            profile_key: "reasoning_budget_tokens",
+            row_key: "strata_reasoning_budget",
+        },
+        KnobMap {
             profile_key: "model_name",
             row_key: "serve_model",
         },
@@ -490,6 +498,34 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
             }
         }
     }
+    if let Some(value) = root.get("aliases") {
+        match value.as_array() {
+            None => wrong_type.push("aliases"),
+            Some(names) => {
+                let entries: Vec<&str> =
+                    names.iter().filter_map(serde_json::Value::as_str).collect();
+                if entries.len() != names.len() {
+                    return Err(format!(
+                        "{} `aliases` holds a non-string entry",
+                        profile_path.display()
+                    ));
+                }
+                if entries.iter().any(|entry| entry.trim().is_empty()) {
+                    return Err(format!(
+                        "{} carries an empty `aliases` entry: fix the profile before importing",
+                        profile_path.display()
+                    ));
+                }
+                fields.push((mapped("aliases"), entries.join(", ")));
+            }
+        }
+    }
+    if let Some(value) = root.get("reasoning_budget_tokens") {
+        match value.as_u64() {
+            Some(number) => fields.push((mapped("reasoning_budget_tokens"), number.to_string())),
+            None => wrong_type.push("reasoning_budget_tokens"),
+        }
+    }
     let mut unmapped: Vec<String> = wrong_type
         .iter()
         .map(|key| format!("{key} (present, wrong type)"))
@@ -767,6 +803,8 @@ mod tests {
                  "env": {"STRATA_KVA": "0"},
                  "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                  "uncensored": false,
+                 "aliases": ["qwen-fast", "qwen-exact"],
+                 "reasoning_budget_tokens": 32768,
                  "vision": {"exe": "C:\\Strata\\engine\\strata-vision.exe",
                            "mmproj": "D:\\Models\\mmproj.gguf",
                            "model": "D:\\Models\\m.gguf",
@@ -796,6 +834,11 @@ mod tests {
             "the sampling defaults ride the row in source type: {yaml}"
         );
         assert!(yaml.contains("strata_uncensored: false"), "{yaml}");
+        assert!(
+            yaml.contains("strata_aliases: qwen-fast, qwen-exact"),
+            "{yaml}"
+        );
+        assert!(yaml.contains("strata_reasoning_budget: 32768"), "{yaml}");
         assert!(yaml.contains("strata_gpu: 0"), "{yaml}");
         assert!(yaml.contains("strata_parallel: 1"), "{yaml}");
         assert!(
@@ -828,6 +871,57 @@ mod tests {
     }
 
     #[test]
+    fn a_non_string_alias_entry_is_refused_not_dropped_silently() {
+        let profile = temp_profile(
+            "aliases-non-string",
+            r#"{"exe": "C:\\e.exe", "aliases": ["good", 7]}"#,
+        );
+        let error = strata_yaml(&profile).expect_err("a non-string alias is not importable");
+        assert!(
+            error.contains("`aliases` holds a non-string entry"),
+            "{error}"
+        );
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn an_empty_alias_entry_is_refused_not_dropped_silently() {
+        for (tag, body) in [
+            ("aliases-empty", r#"{"exe": "C:\\e.exe", "aliases": [""]}"#),
+            (
+                "aliases-blank",
+                r#"{"exe": "C:\\e.exe", "aliases": ["good", " "]}"#,
+            ),
+        ] {
+            let profile = temp_profile(tag, body);
+            let error = strata_yaml(&profile).expect_err("a blank alias entry must refuse");
+            assert!(
+                error
+                    .contains("carries an empty `aliases` entry: fix the profile before importing"),
+                "{body}: {error}"
+            );
+            let _ = std::fs::remove_file(profile);
+        }
+        let non_empty = temp_profile(
+            "aliases-non-empty",
+            r#"{"exe": "C:\\e.exe", "aliases": ["good", "qwen-fast"]}"#,
+        );
+        let yaml = strata_yaml(&non_empty).expect("a non-empty alias list imports");
+        assert!(yaml.contains("strata_aliases: good, qwen-fast"), "{yaml}");
+        let _ = std::fs::remove_file(non_empty);
+        let empty = temp_profile(
+            "aliases-empty-list",
+            r#"{"exe": "C:\\e.exe", "aliases": []}"#,
+        );
+        let yaml = strata_yaml(&empty).expect("an empty alias list stays accepted");
+        assert!(
+            yaml.contains("strata_aliases: \n") && !yaml.contains("# not mapped: aliases"),
+            "an empty alias list emits the unchanged blank line: {yaml}"
+        );
+        let _ = std::fs::remove_file(empty);
+    }
+
+    #[test]
     fn an_unmapped_key_is_reported_never_invented_into_a_knob() {
         let profile = temp_profile(
             "unmapped",
@@ -855,7 +949,9 @@ mod tests {
                 "gpu": "0",
                 "parallel": 1.5,
                 "gpus_asked": "yes",
-                "sampling": 5
+                "sampling": 5,
+                "aliases": 5,
+                "reasoning_budget_tokens": "32768"
             }"#,
         );
         let yaml = strata_yaml(&profile).expect("imports");
@@ -867,6 +963,8 @@ mod tests {
             "gpu",
             "parallel",
             "sampling",
+            "aliases",
+            "reasoning_budget_tokens",
         ] {
             assert!(
                 yaml.contains(&format!("{key} (present, wrong type)")),
@@ -876,7 +974,9 @@ mod tests {
         assert!(
             !yaml.contains("strata_cwd")
                 && !yaml.contains("strata_env")
-                && !yaml.contains("strata_sampling"),
+                && !yaml.contains("strata_sampling")
+                && !yaml.contains("strata_aliases")
+                && !yaml.contains("strata_reasoning_budget"),
             "a key the renderer cannot carry never becomes a half-knob: {yaml}"
         );
         let _ = std::fs::remove_file(profile);
@@ -955,7 +1055,8 @@ mod tests {
                 "exe": "C:\\e.exe",
                 "vision": {"exe": "C:\\v.exe", "mmproj": "M", "model": "D",
                            "gpu": false, "max_tokens": 300, "min_tokens": 4,
-                           "threads": "16", "quality": 2}
+                           "threads": "16", "quality": 2,
+                           "aliases": ["nested"], "reasoning_budget_tokens": 5}
             }"#,
         );
         let yaml = strata_yaml(&profile).expect("imports");
@@ -968,8 +1069,14 @@ mod tests {
             "a nested number spelled as text is reported, not dropped: {yaml}"
         );
         assert!(
-            yaml.contains("vision.quality"),
+            yaml.contains("vision.quality")
+                && yaml.contains("vision.aliases")
+                && yaml.contains("vision.reasoning_budget_tokens"),
             "a nested key the server contract lacks must be named: {yaml}"
+        );
+        assert!(
+            !yaml.contains("strata_aliases:") && !yaml.contains("strata_reasoning_budget:"),
+            "a nested key must never become a guessed row key: {yaml}"
         );
         let _ = std::fs::remove_file(profile);
     }
@@ -1485,10 +1592,6 @@ mod tests {
         manifest: &str,
         policy_knobs: &[&str],
     ) -> Vec<String> {
-        const DEFERRED: &[(&str, &str)] = &[
-            ("aliases", "strata_aliases"),
-            ("reasoning_budget_tokens", "strata_reasoning_budget"),
-        ];
         let mut errors = Vec::new();
         let section = manifest_section(manifest, "strata");
         let fork_note = manifest_section(manifest, "Fork note");
@@ -1496,28 +1599,7 @@ mod tests {
             Ok(typed) => typed,
             Err(error) => return vec![error],
         };
-        for &(profile_key, target) in DEFERRED {
-            if typed.get(profile_key).map(String::as_str) != Some(target) {
-                errors.push(format!(
-                    "manifest typed `{profile_key}` -> `{target}` is missing or renamed"
-                ));
-            }
-            if !policy_knobs.contains(&target) {
-                errors.push(format!(
-                    "policy knob `{target}` for deferred profile key `{profile_key}` is missing"
-                ));
-            }
-        }
         for entry in entries {
-            if DEFERRED
-                .iter()
-                .any(|(profile_key, _)| *profile_key == entry.profile_key)
-            {
-                errors.push(format!(
-                    "deferred profile key `{}` has a mapper entry",
-                    entry.profile_key
-                ));
-            }
             if entry.profile_key == "model_name" {
                 if entry.row_key != "serve_model" {
                     errors.push(format!(
@@ -1561,12 +1643,6 @@ mod tests {
             }
         }
         for (profile_key, target) in &typed {
-            if DEFERRED
-                .iter()
-                .any(|(deferred, _)| *deferred == profile_key.as_str())
-            {
-                continue;
-            }
             if !entries.iter().any(|entry| {
                 entry.profile_key == profile_key.as_str() && entry.row_key == target.as_str()
             }) {
@@ -1579,8 +1655,7 @@ mod tests {
             if matches!(
                 knob,
                 "strata_config" | "strata_python" | "strata_profile_extra"
-            ) || DEFERRED.iter().any(|(_, target)| *target == knob)
-            {
+            ) {
                 continue;
             }
             if !entries.iter().any(|entry| entry.row_key == knob) {
@@ -1600,10 +1675,11 @@ mod tests {
     }
 
     /// Falsifier: a changed mapper target, a dropped mapper entry, a removed
-    /// policy knob, a changed or removed manifest typed target, or a deferred
-    /// manifest/policy drift makes the parity check name the drift. The
-    /// injection mutates local slices and manifest strings only; the pinned
-    /// output captures stay green because the production lane is unchanged.
+    /// policy knob, a changed or removed manifest typed target, or a missing or
+    /// wrong mapping for `aliases`/`reasoning_budget_tokens` makes the parity
+    /// check name the drift. The injection mutates local slices and manifest
+    /// strings only; the pinned output captures stay green because the
+    /// production lane is unchanged.
     #[test]
     fn an_injected_mapper_drift_fails_the_parity_check() {
         let policy = crate::engine::policy::engine_policy("strata").expect("strata policy row");
@@ -1660,29 +1736,111 @@ mod tests {
                     .any(|error| error.contains(profile_key) && error.contains(target)),
                 "manifest drift on `{profile_key}` must fail parity: {errors:#?}"
             );
-            let without_deferred: Vec<&str> = policy
+            let without_target: Vec<&str> = policy
                 .knobs
                 .iter()
                 .copied()
                 .filter(|knob| *knob != target)
                 .collect();
             let errors =
-                strata_mapper_drift(STRATA_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_deferred);
+                strata_mapper_drift(STRATA_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_target);
             assert!(
                 errors.iter().any(|error| error.contains(target)),
                 "policy drift on `{target}` must fail parity: {errors:#?}"
             );
-            let mut drifted = STRATA_LANE.mapped.to_vec();
-            drifted.push(KnobMap {
-                profile_key,
-                row_key: target,
-            });
-            let errors = strata_mapper_drift(&drifted, ENGINE_KNOBS_MANIFEST, policy.knobs);
+            let mut missing = STRATA_LANE.mapped.to_vec();
+            missing.retain(|entry| entry.profile_key != profile_key);
+            let errors = strata_mapper_drift(&missing, ENGINE_KNOBS_MANIFEST, policy.knobs);
             assert!(
                 errors.iter().any(|error| error.contains(profile_key)),
-                "a deferred mapper entry for `{profile_key}` must fail parity: {errors:#?}"
+                "a missing mapper entry for `{profile_key}` must fail parity: {errors:#?}"
+            );
+            assert!(
+                errors.iter().any(|error| error.contains(target)),
+                "a missing mapper entry for `{profile_key}` must leave `{target}` uncovered: \
+                 {errors:#?}"
+            );
+            let mut wrong = STRATA_LANE.mapped.to_vec();
+            for entry in &mut wrong {
+                if entry.profile_key == profile_key {
+                    entry.row_key = "strata_wrong";
+                }
+            }
+            let errors = strata_mapper_drift(&wrong, ENGINE_KNOBS_MANIFEST, policy.knobs);
+            assert!(
+                errors.iter().any(|error| error.contains(profile_key)),
+                "a wrong mapper target for `{profile_key}` must fail parity: {errors:#?}"
+            );
+            assert!(
+                errors.iter().any(|error| error.contains("strata_wrong")),
+                "a wrong mapper target for `{profile_key}` must be named: {errors:#?}"
             );
         }
+    }
+
+    /// Golden emit/apply round-trip for the two typed row knobs the strata
+    /// profile extension maps: a profile carrying `aliases` and
+    /// `reasoning_budget_tokens` emits both row keys, merges them into a live
+    /// row, and a second apply is a byte fixed point.
+    #[test]
+    fn the_extended_golden_profile_round_trips_both_typed_keys() {
+        let dir = crate::testutil::temp_dir("import-extended-golden");
+        let profile = write_fixture(
+            &dir,
+            "profile.json",
+            r#"{
+                "exe": "C:\\Strata\\engine\\strata.exe",
+                "model_name": "qwen3.8-flash-next-iq3_s",
+                "aliases": ["qwen-fast", "qwen-exact"],
+                "reasoning_budget_tokens": 32768
+            }"#,
+        );
+        let yaml = strata_yaml(&profile).expect("imports");
+        assert!(
+            yaml.contains("strata_aliases: qwen-fast, qwen-exact"),
+            "{yaml}"
+        );
+        assert!(yaml.contains("strata_reasoning_budget: 32768"), "{yaml}");
+        assert!(
+            !yaml.contains("# not mapped:"),
+            "both mapped keys leave no unmapped note: {yaml}"
+        );
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "name: qwen3.8-flash-next-iq3_s\nengine: strata\n",
+        );
+        let outcome = apply_strata_row(&profile, &row).expect("applies");
+        assert!(!outcome.unchanged);
+        let text = std::fs::read_to_string(&row).expect("read back");
+        for carried in [
+            "strata_aliases: qwen-fast, qwen-exact",
+            "strata_reasoning_budget: 32768",
+        ] {
+            assert!(
+                text.contains(carried),
+                "emitted key not merged: `{carried}`: {text}"
+            );
+        }
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "the merged row must rescan clean: {problems:?}"
+        );
+        assert_eq!(
+            map.get("strata_aliases").map(String::as_str),
+            Some("qwen-fast, qwen-exact")
+        );
+        assert_eq!(
+            map.get("strata_reasoning_budget").map(String::as_str),
+            Some("32768")
+        );
+        let again = apply_strata_row(&profile, &row).expect("re-apply");
+        assert!(again.unchanged, "the second apply must report a no-op");
+        assert_eq!(
+            again.changed, 0,
+            "a no-op re-apply must not claim any merged key"
+        );
     }
 
     #[test]

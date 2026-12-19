@@ -42,6 +42,9 @@ re-tagged.
   `simpleharn.json` and applies to the running sweep after the write lands. A
   live request holds the sweep off, and the request's end restarts the idle
   clock. `0` disables the timer.
+- `simpleharn import strata` now maps the profile keys `aliases` and
+  `reasoning_budget_tokens` to the row keys `strata_aliases` and
+  `strata_reasoning_budget`.
 
 ### Fixed
 

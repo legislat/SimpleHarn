@@ -1886,6 +1886,8 @@ mod tests {
                 "env": {{"STRATA_KVA": "0"}},
                 "sampling": {{"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
                 "uncensored": false,
+                "aliases": ["qwen-fast", "qwen-exact"],
+                "reasoning_budget_tokens": 32768,
                 "vision": {{"exe": "{}", "mmproj": "{}", "model": "{}", "gpu": true,
                             "max_tokens": 1024, "min_tokens": 4, "threads": 16}}
             }}"#,
@@ -1930,6 +1932,11 @@ mod tests {
             "sampling defaults round-trip with their source types"
         );
         assert_eq!(got["uncensored"], wanted["uncensored"]);
+        assert_eq!(got["aliases"], wanted["aliases"]);
+        assert_eq!(
+            got["reasoning_budget_tokens"],
+            wanted["reasoning_budget_tokens"]
+        );
         // The vision pin below is only a TYPE pin while number equality is
         // variant-strict: 16 must never equal 16.0 here.
         assert_ne!(
