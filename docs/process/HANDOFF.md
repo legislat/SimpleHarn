@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [handoff protocol]
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-19
 review_trigger: behavior-change, release, quarterly
 ---
 
@@ -32,6 +32,9 @@ Run the handoff checkpoint at each of these points:
 5. Before ending a session, clean or dirty.
 6. Before a card window, and before any operation the next session cannot
    repeat.
+7. After a snapshot write: `node scripts/check-docs.mjs` fails a `HANDOFF.md` over
+   120 lines when the sibling handoff repo is present; a public clone skips the
+   check.
 
 ## Artifact
 
@@ -39,7 +42,9 @@ Run the handoff checkpoint at each of these points:
   template live in `docs/process/TASKS.md`. The queue row links to the task
   file.
 - The handoff repo's root `HANDOFF.md` holds the snapshot, machine safety facts, and
-  pointers. It carries no item detail. Its budget is 120 lines.
+  pointers. It carries no item detail. Its budget is 120 lines. `scripts/check-docs.mjs`
+  fails a snapshot over the budget when the sibling handoff repo is present; a
+  public clone skips the check.
 
 ## Required fields
 
@@ -130,6 +135,8 @@ backup path. The policy is the rule; the snapshot is the current fact.
 ## Snapshot template
 
 The handoff repo's root `HANDOFF.md` uses this shape. Budget: 120 lines.
+`scripts/check-docs.mjs` enforces the budget when the sibling handoff repo is
+present; a public clone skips the check.
 
 ```markdown
 # Handoff
@@ -138,8 +145,8 @@ The handoff repo's root `HANDOFF.md` uses this shape. Budget: 120 lines.
 Three lines plus a link to README.md.
 
 ## 2. Current snapshot
-Branch, HEAD, unpushed list, tree state, active task ID, gate status link,
-deployed artifact.
+Branch, HEAD, unpushed list, tree state, backup medium and latest path, active
+task ID, gate status link, deployed artifact.
 
 ## 3. Machine safety
 Live services, protected ports, card rules, shell and toolchain facts.

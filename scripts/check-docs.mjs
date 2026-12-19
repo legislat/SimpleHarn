@@ -29,6 +29,10 @@
 //      release must carry a last_reviewed date at or after the latest v* tag's
 //      date. A tree without git or tags skips the rule. Frozen snapshots under
 //      docs/evidence/ carry review_trigger: on-edit and are not checked.
+//  10. Handoff snapshot budget: the handoff repo's root HANDOFF.md stays within
+//      120 lines. The root is SIMPLEHARN_HANDOFF when set, else the sibling
+//      ../SimpleHarn_handoff. An absent root (public clone, unset or missing
+//      override) skips the rule silently.
 // Not scanned: handoff/* (local), archive/ and base-archive/ (frozen). The
 // frozen pages inside docs/archive/ are not scanned either; only its README,
 // the archive index itself, is a durable checked document.
@@ -470,6 +474,22 @@ for (const rel of docs) {
     if (!listed) {
       fail(rel, 1, `orphan doc: not listed in ${INDEX} by exact path or resolving link`);
     }
+  }
+}
+
+// 10. Handoff snapshot budget. The env override wins even when it names a missing
+// path, so a public clone skips silently.
+const HANDOFF_BUDGET = 120;
+const handoffRoot = process.env.SIMPLEHARN_HANDOFF
+  ? resolve(process.env.SIMPLEHARN_HANDOFF)
+  : join(dirname(ROOT), "SimpleHarn_handoff");
+const handoffSnapshot = join(handoffRoot, "HANDOFF.md");
+if (existsSync(handoffSnapshot)) {
+  const lines = readFileSync(handoffSnapshot, "utf8").split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  if (lines.length > HANDOFF_BUDGET) {
+    fail(handoffSnapshot, 1,
+      `handoff snapshot exceeds its ${HANDOFF_BUDGET}-line budget: ${lines.length} lines`);
   }
 }
 
