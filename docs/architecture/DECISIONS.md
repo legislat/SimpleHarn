@@ -147,11 +147,6 @@ deleted from its home.
 
 - **`name:` key** tolerate-iff-equal now -> hard-reject post-tag (frozen suites write
   matching pairs).
-- **Maya typed `maya_vision` overlay; per-engine `import` config mechanism** ->
-  operator ruling 2026-11-17, implementation deferred (tripwire: the Maya installer
-  stops authoring its config JSON, or the operator asks for a full maya profile
-  render; see the dated ruling and `TASK-MAYA-VISION-OVERLAY` /
-  `TASK-CONFIG-IMPORT-RESEARCH`).
 
 ## DELIVERED (tripwire fired; the delivery line lives in the dated rulings)
 
@@ -846,3 +841,11 @@ references still resolve. Every entry carries one status prefix:
   `POST /har/load` and the file intro | 2026-12-07 | operator task
   TASK-HAR-LOAD-CONTRACT; the 2026-11-30 operator ruling on `/v1/*` versus
   `/har/*` stability
+
+- **Approved** Engine config import implementation (operator GO 2026-12-18):
+  all seven proposed `TASK-IMPORT-*` lanes from the
+  `TASK-CONFIG-IMPORT-RESEARCH` plan (rev 2) proceed in the recommended phased
+  order (CORE-01, STRATA-EXT-01, XOLOTL-01, LLAMA-01, BASALT-01, MAYA-01,
+  NINFER-01); the research plan is binding, each lane is a separate cardless task,
+  and NINFER-01 first settles the §9.4 legacy-script question. | 2026-12-18 |
+  operator Q&A on the 2026-12-18 pending-decision review
