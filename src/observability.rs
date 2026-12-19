@@ -224,8 +224,10 @@ struct FileSink {
 
 static FILE_SINK: OnceLock<Mutex<Option<FileSink>>> = OnceLock::new();
 
-/// Events the file sink could not write. The post-mortem artifact failing must be
-/// visible without becoming a log line of its own (see [`note_write_failure`]).
+/// Serialization and `write_all` errors the file sink could not write. The
+/// post-mortem artifact failing must be visible without becoming a log line of its
+/// own (see [`note_write_failure`]); lock contention skips the append without
+/// counting a failure or warning (see [`write_entry`]).
 static LOG_WRITE_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 /// Guards the one-shot console report so a failing disk cannot turn every subsequent
@@ -321,7 +323,8 @@ fn rotate_sink(sink: &mut FileSink) -> std::io::Result<()> {
 /// Reports a sink failure exactly once, and only after the sink lock is released:
 /// `tracing::warn!` re-enters this layer, so reporting under the (non-reentrant)
 /// mutex would self-deadlock, and the one-shot flag is what makes the re-entry
-/// terminate.
+/// terminate. Called only on serialization or `write_all` failure, never on lock
+/// contention.
 fn note_write_failure() {
     LOG_WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
     if !WRITE_FAILURE_REPORTED.swap(true, Ordering::Relaxed) {
@@ -371,8 +374,9 @@ fn roll_budget() -> u64 {
 /// The sink lock is taken with `try_lock`: a `write_all` that stalls
 /// instead of failing — a paused share, an AV filter, a hibernated disk — would
 /// otherwise park every thread that emits, HTTP serving included, behind one wedged
-/// handle. On contention the append is skipped (the ring already holds the event)
-/// and counted with [`note_write_failure`]; every uncontended path still writes the
+/// handle. On contention the append is skipped without counting a write failure or
+/// warning (the ring already holds the event); only serialization and `write_all`
+/// errors call [`note_write_failure`]. Every uncontended path still writes the
 /// same bytes with the same single `write_all`.
 fn write_entry(entry: &LogEntry) {
     let Some(cell) = FILE_SINK.get() else {
@@ -392,7 +396,6 @@ fn write_entry(entry: &LogEntry) {
         let mut guard = match cell.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::WouldBlock) => {
-                note_write_failure();
                 return;
             }
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -603,6 +606,20 @@ fn log_filter(env: &str) -> (EnvFilter, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    /// Counts emitted `WARN` events through a local subscriber; other levels do
+    /// not count. Installed with `with_default`, never globally.
+    struct WarningCounter(Arc<AtomicUsize>);
+
+    impl<S: Subscriber> Layer<S> for WarningCounter {
+        fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+            if event.metadata().level() == &tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 
     #[test]
     fn ring_caps_at_capacity_and_reports_drops() {
@@ -998,26 +1015,46 @@ mod tests {
 
     /// A stalled `write_all` must not become a rendezvous for every emitter.
     /// While this thread holds the sink lock, another thread's `write_entry` returns
-    /// promptly, skips the append (the ring already holds the event), and counts the
-    /// loss. Falsifier: restore `lock()` and the recv below times out because the
-    /// emitter queues behind this guard.
+    /// promptly, skips the append (the ring already holds the event), and emits no
+    /// warning. The failure counter and one-shot flag support the direct emitted-warning
+    /// count. Falsifier: restore `lock()` and the recv below times out because the
+    /// emitter queues behind this guard; restore `note_write_failure()` or add a
+    /// direct `tracing::warn!` in the `WouldBlock` arm and the spawned thread's
+    /// subscriber counts one warning, failing the count assertion.
     #[test]
-    fn a_contended_sink_lock_skips_the_append_and_counts_the_loss() {
+    fn a_contended_sink_lock_skips_the_append_without_counting_a_failure() {
         let sink = SinkGuard::attach("logbusy");
         reset_write_failures_for_test();
-        write_entry(&LogEntry::now("INFO", "test", "line before the hold"));
+        let warnings = Arc::new(AtomicUsize::new(0));
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(WarningCounter(Arc::clone(&warnings))),
+            || write_entry(&LogEntry::now("INFO", "test", "line before the hold")),
+        );
         let guard = file_sink().lock().expect("sink lock held for the pin");
         let (tx, rx) = std::sync::mpsc::channel();
+        let warnings_for_thread = Arc::clone(&warnings);
         std::thread::spawn(move || {
-            write_entry(&LogEntry::now("INFO", "test", "line while held"));
+            tracing::subscriber::with_default(
+                tracing_subscriber::registry().with(WarningCounter(warnings_for_thread)),
+                || write_entry(&LogEntry::now("INFO", "test", "line while held")),
+            );
             let _ = tx.send(());
         });
         rx.recv_timeout(std::time::Duration::from_secs(2))
             .expect("a contended sink lock must not block the emitting thread");
         assert_eq!(
+            warnings.load(Ordering::Relaxed),
+            0,
+            "lock contention must emit no write-failure warning"
+        );
+        assert_eq!(
             log_write_failures(),
-            1,
-            "the skipped append is one counted loss, not silence"
+            0,
+            "lock contention is a skipped append, not a counted write failure"
+        );
+        assert!(
+            !write_failure_reported_for_test(),
+            "lock contention must not arm the write-failure warning flag"
         );
         drop(guard);
         let lines = std::fs::read_to_string(&sink.path).expect("file");
@@ -1028,6 +1065,49 @@ mod tests {
         assert!(
             !lines.contains("line while held"),
             "the contended append is skipped, not queued and written late: {lines}"
+        );
+        reset_write_failures_for_test();
+    }
+
+    /// The real `write_all` error path, not just `note_write_failure` called by hand.
+    /// The sink handle is swapped for a read-only handle to the live file, so
+    /// `write_all` fails on Unix and Windows without a device dependency. Falsifier:
+    /// drop the `outcome.is_err()` arm and the warning count goes to zero; remove the
+    /// one-shot gate and a second warning is captured, failing the count of one.
+    #[test]
+    fn a_write_all_error_counts_the_loss_and_reports_it_once() {
+        let sink = SinkGuard::attach("logfull");
+        reset_write_failures_for_test();
+        let file = std::fs::File::open(&sink.path).expect("open the live log read-only");
+        {
+            let mut guard = file_sink()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.as_mut().expect("sink attached for the pin").file = file;
+        }
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(WarningCounter(Arc::clone(&warnings)));
+        tracing::subscriber::with_default(subscriber, || {
+            write_entry(&LogEntry::now("INFO", "test", "line that fails write_all"));
+            write_entry(&LogEntry::now(
+                "INFO",
+                "test",
+                "second line that fails write_all",
+            ));
+        });
+        assert_eq!(
+            warnings.load(Ordering::Relaxed),
+            1,
+            "two failed `write_all` calls emit exactly one warning"
+        );
+        assert_eq!(
+            log_write_failures(),
+            2,
+            "every lost line is counted, including the second"
+        );
+        assert!(
+            write_failure_reported_for_test(),
+            "a failed `write_all` arms the one-shot warning flag"
         );
         reset_write_failures_for_test();
     }
