@@ -43,6 +43,13 @@ re-tagged.
   live request holds the sweep off, and the request's end restarts the idle
   clock. `0` disables the timer.
 
+### Fixed
+
+- The llama Fit probe now resolves the platform-native `llama-fit-params`
+  calculator on Linux (`llama-fit-params.exe` on Windows), so
+  `engines.llama.fit_probe` finds the sibling tool instead of warning and
+  leaving rows on the cost ladder.
+
 ### Security
 
 - The dependency audit is clean again. The lockfile moves serde_json to
