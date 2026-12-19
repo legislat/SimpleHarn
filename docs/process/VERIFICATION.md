@@ -71,14 +71,24 @@ change.
 - The operator runs the card package. Agents prepare the package and self-test its
   cardless parts only.
 - Agents must not execute `-Card` paths.
+- Automatic card-window runs use one runner script in the private handoff repository;
+  the operator trigger `card free: go` is explicit for each window. The runner stops
+  the working `simpleharn.service` (SIGINT owns the stop), runs the required suite
+  against `REPO/target/release/simpleharn`, and restores the working service in a
+  trap; a failed restore prints `RESTORE FAILED` and never hides the failure.
+- Weak-runner sessions follow a short driver prompt and one exact script command;
+  they write one raw result file and never edit source, config, git, or models. The
+  orchestrator reads raw logs and the script verdict directly; no PASS is taken from
+  runner prose.
 - A card verdict needs evidence from the freed window. A cardless session records a card
   leg as BLOCKED or NOT RUN, never as PASS.
 
-Manual test builds go to the one test-build directory named in
-`docs/process/GIT_WORKFLOW.md` ("Build and release directories"), and you remove the
-build when its test concludes, so no test build outlives its evidence. The sweep of the
-other build and version directories runs after each build or release. That file owns the
-full rule.
+Manual test builds go to the persistent `SimpleHarn_latest_test_build` directory named in
+`docs/process/GIT_WORKFLOW.md` ("Build and release directories"); it is refreshed from
+current HEAD and the working config before release manual windows or when the operator
+asks, and is for operator manual tests only. Automatic card-window tests use
+`REPO/target/release/simpleharn` and never this directory. The sweep of other build and
+release directories runs after each build or release. That file owns the full rule.
 
 ## The tag facts run
 

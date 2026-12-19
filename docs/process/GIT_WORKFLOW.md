@@ -157,7 +157,9 @@ A release is a task with acceptance criteria. Run the steps in this order:
    (operator ruling 2026-12-08).
 9. Feature release (`x.y.0`) only: run the release card suite in a freed window
     (`release-card/run.ps1 -Version <tag>` from the private handoff repository) and
-    require every leg to PASS or be named BLOCKED with its reason. Patch releases are
+    require every leg to PASS or be named BLOCKED with its reason. The private
+    card-window runner drives the Linux twin via one script command and restores the
+    working harness; the operator trigger is explicit (`card free: go`). Patch releases are
     exempt. The suite never substitutes for the cardless gate; it proves hardware
     behavior that CI cannot. On Linux or WSL the same legs run with the bash
     twin of the release-card suite in the private handoff repository (bash,
@@ -268,15 +270,24 @@ The operator ruling (2026-11-13):
 
 ### Build and release directories
 
-The operator rule (2026-11-06):
+The operator rule (2026-11-06; amended 2026-12-19):
 
-- Manual test builds live in one `SimpleHarn_tests` directory under the operator's
-  inference root. Delete that directory when the test concludes.
+- Manual test builds live in one persistent `SimpleHarn_latest_test_build` directory
+  under the operator's inference root. It mirrors the working build's
+  `simpleharn.json` and `ModelConf` and holds a headless binary built from current
+  HEAD; it is for operator manual tests only. Automatic card-window tests use
+  `REPO/target/release/simpleharn` and never this directory.
+- Build or refresh that directory when the only remaining task is the release task
+  (so the operator gets a test window to catch bugs before release) and whenever the
+  operator asks. The separate `simpleharn-test.service` and Desktop start/stop
+  scripts run it; the exact-mirror ports are shared, so the live `simpleharn.service`
+  must be stopped first.
 - The latest release for the operator lives in `<inference-root>/SimpleHarn_latest`.
   The previous release stays in `<inference-root>/SimpleHarn_fallback`.
 - After every build or release, sweep every other version and build-artifact directory
   under the inference root (old test builds and older release copies) once the new
-  latest is verified.
+  latest is verified; the designated persistent test directory is refreshed in place,
+  not removed by the sweep.
 
 The exact machine paths live in the handoff repo's `HANDOFF.md`.
 
