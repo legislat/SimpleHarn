@@ -188,6 +188,97 @@ async fn all_four_categories_boot_with_the_never_idle_default() {
 }
 
 #[tokio::test]
+async fn a_runtime_threshold_change_applies_without_a_restart() {
+    // The page's per-category auto-unload control sends a landed threshold to
+    // the live actor. A category that boots never-idle must idle out after the
+    // operator turns it on, and an operator turn-off must stop the sweep again —
+    // both on the very next tick, with no reload and no restart.
+    let handle = harness(config(0)); // RP boots never-idle
+    handle.swap("idle-me", CategoryId::Rp).await.expect("loads");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        status
+            .slots
+            .iter()
+            .any(|slot| slot.category == CategoryId::Rp && slot.model.as_deref() == Some("idle-me")),
+        "a 0 threshold must stay quiet past every sweep tick"
+    );
+
+    handle
+        .set_idle_timeout(CategoryId::Rp, 1)
+        .await
+        .expect("the actor applies a runtime threshold");
+    wait_until(&handle, 10, |status| {
+        status
+            .slots
+            .iter()
+            .filter(|slot| slot.category == CategoryId::Rp)
+            .all(|slot| slot.model.is_none())
+            && status.jobs.iter().any(|job| {
+                job.kind == JobKind::Unload
+                    && job.model == "idle-me"
+                    && job.outcome.as_deref() == Some("idle timeout")
+            })
+    })
+    .await;
+
+    // Turn it back off: a fresh occupant must survive the same idle window.
+    handle
+        .set_idle_timeout(CategoryId::Rp, 0)
+        .await
+        .expect("the actor accepts 0");
+    handle
+        .swap("idle-me", CategoryId::Rp)
+        .await
+        .expect("reloads");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        status
+            .slots
+            .iter()
+            .any(|slot| slot.category == CategoryId::Rp && slot.model.as_deref() == Some("idle-me")),
+        "a runtime 0 threshold must stop the sweep without a restart"
+    );
+}
+
+#[tokio::test]
+async fn an_in_flight_request_keeps_the_occupant_past_the_threshold() {
+    // The page's timed unload counts idleness, not time since request start: a
+    // lease open across the threshold keeps the occupant, and the lease's end
+    // restarts the clock, so the model then unloads after a fresh threshold.
+    let handle = harness(config(1)); // RP idles after 1 s
+    handle.swap("idle-me", CategoryId::Rp).await.expect("loads");
+    let lease = handle.request_lease("idle-me");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        status.slots.iter().any(|slot| {
+            slot.category == CategoryId::Rp && slot.model.as_deref() == Some("idle-me")
+        }),
+        "a live request is activity: the sweep may not unload mid-request"
+    );
+    assert!(
+        !status
+            .jobs
+            .iter()
+            .any(|job| job.kind == JobKind::Unload && job.model == "idle-me"),
+        "no unload may arm while the lease is open: {:?}",
+        status.jobs
+    );
+    drop(lease);
+    wait_until(&handle, 10, |status| {
+        status
+            .slots
+            .iter()
+            .filter(|slot| slot.category == CategoryId::Rp)
+            .all(|slot| slot.model.is_none())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_slot_with_a_job_in_flight_survives_the_idle_sweep() {
     // The sweep's `slot.job.is_none()` filter is what stops a 2 s
     // tick from starting an unload on a slot mid-Spawn/Ready/Install. Nothing in

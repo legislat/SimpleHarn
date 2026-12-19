@@ -960,6 +960,117 @@ function modelRow(status, model, category) {
   return row;
 }
 
+// Auto-unload control (operator 2026-12-13): each category tab carries its own
+// YES/NO flag plus minutes and seconds fields. The wire value stays
+// `idle_timeout_s` in seconds (config is king); the page shows exact components,
+// defaults to 10 minutes when the operator turns a category on, and clamps to
+// the one-day schema ceiling. An empty or invalid field reverts and posts
+// nothing; a refused write flashes and re-reads, like every other mutating
+// control.
+const IDLE_PREFILL_S = 10 * 60;
+const IDLE_MAX_S = 24 * 60 * 60;
+
+// One edited component: null means "not a number, revert", never a clamp guess.
+function idleComponent(raw, max) {
+  const text = String(raw).trim();
+  if (text === "") return null;
+  const value = Number(text);
+  if (!Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(0, Math.round(value)));
+}
+
+function renderIdleControl(entry, category) {
+  const stored =
+    entry && Number(entry.idle_timeout_s) > 0 ? Math.floor(Number(entry.idle_timeout_s)) : 0;
+  const enabled = stored > 0;
+  const shown = enabled ? stored : IDLE_PREFILL_S;
+  let minutes = Math.floor(shown / 60);
+  let seconds = shown % 60;
+  const post = (total) =>
+    postJson("/har/config/idle", { category, idle_timeout_s: total })
+      .then(refresh)
+      .catch((error) => {
+        flashError(error);
+        refresh();
+      });
+  const revert = () => {
+    minuteField.value = String(minutes);
+    secondField.value = String(seconds);
+  };
+  const commit = () => {
+    const m = idleComponent(minuteField.value, 1440);
+    const s = idleComponent(secondField.value, 59);
+    if (m === null || s === null) {
+      revert();
+      return;
+    }
+    let nextMinutes = m;
+    let nextSeconds = s;
+    let total = m * 60 + s;
+    if (total > IDLE_MAX_S) {
+      nextMinutes = 1440;
+      nextSeconds = 0;
+      total = IDLE_MAX_S;
+    }
+    if (box.checked && total === 0) {
+      // The flag is the on/off control: an enabled 0 keeps the last value.
+      revert();
+      return;
+    }
+    minutes = nextMinutes;
+    seconds = nextSeconds;
+    minuteField.value = String(minutes);
+    secondField.value = String(seconds);
+    if (box.checked) post(total);
+  };
+  const minuteField = el("input", {
+    type: "number",
+    min: "0",
+    max: "1440",
+    step: "1",
+    "aria-label": `${category} auto-unload minutes`,
+    onchange: commit,
+  });
+  const secondField = el("input", {
+    type: "number",
+    min: "0",
+    max: "59",
+    step: "1",
+    "aria-label": `${category} auto-unload seconds`,
+    onchange: commit,
+  });
+  const box = el("input", {
+    type: "checkbox",
+    "aria-label": `${category} auto-unload`,
+    ...(enabled ? { checked: "" } : {}),
+    onchange: (event) => {
+      minuteField.disabled = !event.target.checked;
+      secondField.disabled = !event.target.checked;
+      if (!event.target.checked) {
+        post(0);
+        return;
+      }
+      const m = idleComponent(minuteField.value, 1440);
+      const s = idleComponent(secondField.value, 59);
+      post(m !== null && s !== null && m * 60 + s > 0 ? m * 60 + s : IDLE_PREFILL_S);
+    },
+  });
+  box.checked = enabled;
+  minuteField.value = String(minutes);
+  secondField.value = String(seconds);
+  minuteField.disabled = !enabled;
+  secondField.disabled = !enabled;
+  return el(
+    "span",
+    { class: "sh-idle-wrap" },
+    el("label", { class: "sh-idle" }, box, text("auto-unload")),
+    minuteField,
+    text("m"),
+    secondField,
+    text("s"),
+  );
+}
+
 function renderTab(status, category) {
   const models = state.models.filter((model) => model.category === category);
   const entry = status.categories.find((cat) => cat.id === category);
@@ -991,6 +1102,7 @@ function renderTab(status, category) {
       ),
     );
   }
+  head.append(renderIdleControl(entry, category));
   const table = el(
     "table",
     { class: "sh-models" },

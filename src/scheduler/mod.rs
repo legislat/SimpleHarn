@@ -28,7 +28,7 @@ mod spawn;
 mod status;
 mod vocab;
 
-pub use handle::{Reply, SchedulerError, SchedulerHandle, SchedulerHealth};
+pub use handle::{Reply, RequestLease, SchedulerError, SchedulerHandle, SchedulerHealth};
 pub use jobs::{
     booking_gibs, fault_of, headline_fault, AdmissionPath, JobKind, JobStatus, JobTimings,
     SwapReceipt,
@@ -281,6 +281,10 @@ struct ActorState {
     jobs: BTreeMap<JobId, Job>,
     /// Last proxy-side use per model (idle sweep input).
     last_used: HashMap<String, Instant>,
+    /// In-flight proxied requests per model (idle sweep guard): a model serving
+    /// a live request is not idle, whatever its start time. Feed by the proxy's
+    /// begin/end messages; the sweep skips a non-zero count.
+    in_flight: HashMap<String, usize>,
     /// Slots holding a queued (parked) load, mapped to the ledger row registered
     /// when it parks: its model, waiters and state all live on that
     /// row, and [`ActorState::start_pending`] arms the same row rather than creating
@@ -373,6 +377,8 @@ async fn actor_loop(mut state: ActorState, mut rx: mpsc::UnboundedReceiver<Actor
                 state.drain_reload_waiters(seq);
             }
             ActorMsg::Touch { model } => state.touch_model(&model),
+            ActorMsg::RequestBegin { model } => state.begin_request(&model),
+            ActorMsg::RequestEnd { model } => state.end_request(&model),
             ActorMsg::Measured {
                 model,
                 ticket,
@@ -539,6 +545,7 @@ impl ActorState {
             slots,
             jobs: BTreeMap::new(),
             last_used: HashMap::new(),
+            in_flight: HashMap::new(),
             pending: HashMap::new(),
             unload_after_finish: HashSet::new(),
             pending_reload: Vec::new(),
@@ -601,6 +608,9 @@ impl ActorState {
             } => {
                 self.on_report_dead_engine(model, category, port, reply);
                 self.publish();
+            }
+            Command::SetIdleTimeout { category, seconds } => {
+                self.on_set_idle_timeout(category, seconds, reply);
             }
             Command::Reload => {
                 // Dispatch the scan off-thread and park the

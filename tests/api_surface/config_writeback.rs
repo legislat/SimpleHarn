@@ -1194,6 +1194,158 @@ async fn defaults_persist_to_the_config_boot_loaded_even_under_a_custom_path() {
 }
 
 #[tokio::test]
+async fn idle_timeout_endpoint_persists_and_applies_to_the_live_sweep() {
+    // The page's per-category auto-unload control: the endpoint validates the
+    // category and the seconds, writes the value to the boot config, serves the
+    // runtime value at /har/status, and the live sweep honors it without a
+    // restart. The wire stays in seconds; the page converts minutes.
+    let (control, _, _, _, _, modelconf) = app(
+        AppConfig::default(),
+        &[("idle-api", "mock", CategoryId::Rp, Some(4.0))],
+    );
+
+    for body in [
+        r#"{"category":"WORK"}"#,
+        r#"{"category":"WORK","idle_timeout_s":"ten"}"#,
+        r#"{"category":"WORK","idle_timeout_s":-1}"#,
+        r#"{"category":"WORK","idle_timeout_s":86401}"#,
+        r#"{"category":"NOPE","idle_timeout_s":60}"#,
+    ] {
+        let (status, reply) = post_json(&control, "/har/config/idle", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "`{body}`: {reply}");
+    }
+    assert!(
+        !modelconf.join(TEST_CONFIG_NAME).exists(),
+        "a refused body may not create or rewrite the boot config"
+    );
+
+    let (status, _, row) = load_to_terminal(&control, r#"{"model":"idle-api"}"#).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "the load is accepted: {row}");
+    assert_eq!(row["outcome"], "loaded", "{row}");
+
+    let (status, body) = post_json(
+        &control,
+        "/har/config/idle",
+        r#"{"category":"RP","idle_timeout_s":1}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["persisted"], serde_json::json!(true), "{body}");
+    assert_eq!(body["idle_timeout_s"], 1, "{body}");
+
+    let (_, status_body) = get_json(&control, "/har/status").await;
+    let rp_cat = |doc: &Value| {
+        doc["categories"]
+            .as_array()
+            .expect("categories")
+            .iter()
+            .find(|cat| cat["id"] == "RP")
+            .cloned()
+            .expect("RP")
+    };
+    assert_eq!(
+        rp_cat(&status_body)["idle_timeout_s"],
+        1,
+        "status serves the runtime threshold: {status_body}"
+    );
+
+    // Live sweep: the idle occupant unloads with the idle-timeout outcome.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (_, doc) = get_json(&control, "/har/status").await;
+        let emptied = doc["slots"]
+            .as_array()
+            .expect("slots")
+            .iter()
+            .filter(|slot| slot["category"] == "RP")
+            .all(|slot| slot["model"].is_null());
+        let unloaded = doc["jobs"].as_array().expect("jobs").iter().any(|job| {
+            job["kind"] == "Unload"
+                && job["model"] == "idle-api"
+                && job["outcome"] == "idle timeout"
+        });
+        if emptied && unloaded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the live sweep never honored the runtime threshold: {doc}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // Persisted -> parse -> validate: a serializer detail may not drop the field.
+    let text = std::fs::read_to_string(modelconf.join(TEST_CONFIG_NAME)).expect("config file");
+    let on_disk: Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(
+        rp_cat(&on_disk)["idle_timeout_s"],
+        1,
+        "the persisted file carries the threshold: {on_disk}"
+    );
+    let reloaded = AppConfig::parse(&text).expect("the persisted config parses");
+    let errors = reloaded.validate();
+    assert!(
+        errors.is_empty(),
+        "persisted config must validate: {errors:?}"
+    );
+    let rp = reloaded
+        .categories
+        .iter()
+        .find(|cat| cat.id == CategoryId::Rp)
+        .expect("RP");
+    assert_eq!(rp.idle_timeout_s, 1, "a fresh boot reads the threshold");
+}
+
+#[tokio::test]
+async fn an_idle_threshold_that_never_landed_never_changes_memory() {
+    // Config file is king: a write that never landed may neither move the
+    // runtime override nor the sweep. The boot path is a directory here, so
+    // every read fails and the publish rename can never replace it.
+    let dir = simpleharn::testutil::temp_dir("api-idle-never-landed");
+    let config_path = dir.join(TEST_CONFIG_NAME);
+    std::fs::create_dir(&config_path).expect("the boot path is an unwritable directory");
+    let mut config = AppConfig::default();
+    config
+        .categories
+        .iter_mut()
+        .find(|cat| cat.id == CategoryId::Rp)
+        .expect("RP")
+        .idle_timeout_s = 30;
+    config.source_path = Some(config_path.clone());
+    let (control, _, _, _, _, _) = app(config, &[]);
+
+    let (status, body) = post_json(
+        &control,
+        "/har/config/idle",
+        r#"{"category":"RP","idle_timeout_s":600}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(
+        body["persisted"],
+        serde_json::json!(false),
+        "a write that could never rename cannot claim persistence: {body}"
+    );
+    assert_eq!(
+        body["idle_timeout_s"], 30,
+        "the answer carries the still-effective threshold: {body}"
+    );
+
+    let (_, status_body) = get_json(&control, "/har/status").await;
+    let rp = status_body["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .find(|cat| cat["id"] == "RP")
+        .expect("RP");
+    assert_eq!(
+        rp["idle_timeout_s"], 30,
+        "memory still answers the threshold the file holds: {status_body}"
+    );
+    let _ = std::fs::remove_dir(&config_path);
+}
+
+#[tokio::test]
 async fn a_default_that_never_landed_never_changes_memory() {
     // Config file is king. A write that never landed may not leave
     // memory holding a value the file does not. The boot path is a directory

@@ -91,6 +91,59 @@ impl ApiState {
             }
         }
     }
+
+    /// Persists the page's per-category auto-unload threshold and applies it to
+    /// the live sweep only when the bytes landed. Returns the effective seconds
+    /// and the `persisted` verdict; 0 disables the category's idle unload.
+    ///
+    /// The scheduler command is sent only after the write-back verdict, so a
+    /// failed write changes neither the file, the override, nor the running
+    /// sweep. A landed-but-unverified publish follows the file like the
+    /// default-model path: the bytes on disk hold the new value, so memory and
+    /// the sweep follow them.
+    pub async fn set_idle_timeout(&self, category: CategoryId, seconds: u64) -> (u64, bool) {
+        // One write's persist, override and scheduler apply run in order: two
+        // overlapping posts must not commit the file in one order and move the
+        // override/sweep in another.
+        let _apply = self.idle_apply.lock().await;
+        let config = self.config.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || persist_idle_timeout(&config, category, seconds))
+                .await;
+        let (effective, persisted) = match outcome {
+            Ok(PersistOutcome::Landed { verdict }) => {
+                self.record_config_errors(verdict);
+                (seconds, true)
+            }
+            Ok(PersistOutcome::LandedUnverified { verdict }) => {
+                self.record_config_errors(verdict);
+                (seconds, false)
+            }
+            // The bytes never landed: the file still holds the previous
+            // threshold, so neither memory nor the sweep may move.
+            Ok(PersistOutcome::NotLanded) => return (self.idle_timeout_s(category), false),
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "config persist task died; answering persisted:false"
+                );
+                return (self.idle_timeout_s(category), false);
+            }
+        };
+        self.idle_overrides
+            .lock()
+            .expect("idle override lock poisoned by a writer panic")
+            .insert(category, effective);
+        if let Err(error) = self.scheduler.set_idle_timeout(category, effective).await {
+            tracing::error!(
+                %category,
+                effective,
+                error = %error,
+                "idle threshold persisted but the live scheduler did not apply it"
+            );
+        }
+        (effective, persisted)
+    }
 }
 
 /// Where a config write-back belongs: the file boot actually loaded (`SIMPLEHARN_CONFIG`
@@ -166,6 +219,41 @@ pub(super) fn persist_default_model(
     category: CategoryId,
     model: Option<&str>,
 ) -> PersistOutcome {
+    let value = match model {
+        Some(name) => Value::String(name.to_string()),
+        None => Value::Null,
+    };
+    persist_category_field(config, category, "default_model", value)
+}
+
+/// Persists one category's idle-unload threshold in seconds to the boot config.
+/// `0` writes "never"; a nonzero value is the sweep threshold.
+pub(super) fn persist_idle_timeout(
+    config: &AppConfig,
+    category: CategoryId,
+    seconds: u64,
+) -> PersistOutcome {
+    persist_category_field(config, category, "idle_timeout_s", Value::from(seconds))
+}
+
+/// The shared read-patch-write-rename core of every category-field write-back:
+/// parse the on-disk file (or the boot config when absent), patch one field of
+/// one category, then publish through a flushed temp and a rename and require
+/// the published tree back. Every unrelated key rides through untouched; the
+/// file is rebuilt from the boot config only when it cannot be read, cannot be
+/// parsed, or carries no `categories` array to patch.
+///
+/// The whole read-patch-write-rename runs inside the model write-back's gate and onto
+/// a per-process unique temp: two handlers reach this function (`/har/config/default`
+/// and `/har/config/model`'s dangling-default clear) on separate workers, and an
+/// ungated read-modify-write onto one fixed temp lost one of their fields while both
+/// answered `persisted: true`.
+fn persist_category_field(
+    config: &AppConfig,
+    category: CategoryId,
+    key: &'static str,
+    value: Value,
+) -> PersistOutcome {
     // One critical section with every yaml rewrite: the second
     // writer can no longer read the ORIGINAL while the first one is between its
     // patch and its rename, which is how a persisted field used to vanish from disk.
@@ -196,30 +284,21 @@ pub(super) fn persist_default_model(
         root = serde_json::to_value(config).expect("invariant: config serializes");
     }
     let Some(categories) = root.get_mut("categories").and_then(|c| c.as_array_mut()) else {
-        tracing::error!(path = %path.display(), "cannot persist default_model: no categories in the config file");
+        tracing::error!(path = %path.display(), key, "cannot persist category field: no categories in the config file");
         return PersistOutcome::NotLanded;
     };
     let mut patched = false;
     for entry in categories.iter_mut() {
         if entry.get("id").and_then(|v| v.as_str()) == Some(id.as_str()) {
-            let map = match entry.as_object_mut() {
-                Some(map) => map,
-                None => continue,
-            };
-            match model {
-                Some(name) => {
-                    map.insert("default_model".to_string(), Value::String(name.to_string()));
-                }
-                None => {
-                    map.insert("default_model".to_string(), Value::Null);
-                }
+            if let Some(map) = entry.as_object_mut() {
+                map.insert(key.to_string(), value.clone());
+                patched = true;
             }
-            patched = true;
             break;
         }
     }
     if !patched {
-        tracing::error!(category = %id, "cannot persist default_model: category not found");
+        tracing::error!(category = %id, key, "cannot persist category field: category not found");
         return PersistOutcome::NotLanded;
     }
     let text = serde_json::to_string_pretty(&root).expect("invariant: JSON serializes");
@@ -237,7 +316,7 @@ pub(super) fn persist_default_model(
     // bytes the volume was never told to commit and the file that boots can be
     // zero/partial after a crash in the write->rename window.
     if let Err(error) = crate::model::writeback::write_synced(&tmp, text.as_bytes()) {
-        tracing::error!(error = %error, "cannot persist default_model: write failed");
+        tracing::error!(error = %error, key, "cannot persist category field: write failed");
         return PersistOutcome::NotLanded;
     }
     // Keep the previous version beside the live file: schema additions are a
@@ -259,7 +338,7 @@ pub(super) fn persist_default_model(
         // The temp is ours alone; leaving it behind turned a failed write into
         // permanent litter (writeback does the same on its rename failure).
         let _ = std::fs::remove_file(&tmp);
-        tracing::error!(error = %error, "cannot persist default_model: rename failed");
+        tracing::error!(error = %error, key, "cannot persist category field: rename failed");
         return PersistOutcome::NotLanded;
     }
     // The symmetric leg the yaml writer has had since D4 and this one lacked:
@@ -314,7 +393,7 @@ pub(super) fn persist_default_model(
             };
         }
     };
-    tracing::info!(category = %id, model = ?model, path = %path.display(), "default_model persisted to the config file");
+    tracing::info!(category = %id, key, path = %path.display(), "category field persisted to the config file");
     PersistOutcome::Landed {
         verdict: validate_published_config(&read_back),
     }
@@ -452,6 +531,57 @@ pub(super) async fn har_config_default(
         "status": "ok",
         "category": category,
         "default_model": effective,
+        "persisted": persisted,
+    })))
+}
+
+/// `POST /har/config/idle {"category": …, "idle_timeout_s": n}` — the page's
+/// per-category auto-unload control. `n` > 0 unloads the category's model after
+/// `n` idle seconds; `0` disables the category's idle unload. The value persists
+/// to `simpleharn.json` atomically and applies to the live sweep only after the
+/// bytes landed, so a failed write changes nothing. The one-day ceiling matches
+/// every other timeout key in the schema.
+pub(super) async fn har_config_idle(
+    State(state): State<Arc<ApiState>>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(body) = body.map_err(|rejection| ApiError::BadRequest {
+        reason: format!("body must be JSON with `category` and `idle_timeout_s`: {rejection}"),
+    })?;
+    let Some(raw_category) = body.get("category").and_then(Value::as_str) else {
+        return Err(ApiError::BadRequest {
+            reason: format!(
+                "missing required field `category` ({})",
+                crate::config::CATEGORY_HINT
+            ),
+        });
+    };
+    let category: CategoryId = raw_category.parse().map_err(|_| ApiError::BadRequest {
+        reason: format!("unknown category `{raw_category}`"),
+    })?;
+    let seconds = match body.get("idle_timeout_s") {
+        Some(value) => value.as_u64().ok_or_else(|| ApiError::BadRequest {
+            reason: "`idle_timeout_s` must be a non-negative integer".to_string(),
+        })?,
+        None => {
+            return Err(ApiError::BadRequest {
+                reason: "missing required field `idle_timeout_s` (send 0 to disable)".to_string(),
+            })
+        }
+    };
+    if seconds > crate::config::MAX_TIMEOUT_S {
+        return Err(ApiError::BadRequest {
+            reason: format!(
+                "`idle_timeout_s` must not exceed the one-day ceiling ({})",
+                crate::config::MAX_TIMEOUT_S
+            ),
+        });
+    }
+    let (effective, persisted) = state.set_idle_timeout(category, seconds).await;
+    Ok(Json(json!({
+        "status": "ok",
+        "category": category,
+        "idle_timeout_s": effective,
         "persisted": persisted,
     })))
 }

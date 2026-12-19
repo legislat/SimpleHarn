@@ -231,6 +231,50 @@ fn the_wake_set_is_exactly_the_proxy_routes() {
     );
 }
 
+/// The lease that keeps the idle sweep off a serving model must live exactly
+/// as long as the response body stream. `let _held = &lease;` inside the
+/// mapped closure is the whole capture: deleting that line silently stops the
+/// closure from capturing the lease, the sweep can then unload a model
+/// mid-generation, and every behavioral test stays green. Falsifier: delete
+/// that line and this pin fails.
+#[test]
+fn the_proxy_body_stream_holds_the_request_lease() {
+    let source = include_str!("../proxy.rs");
+    let lease_at = source
+        .find("request_lease(")
+        .expect("the proxy must still take a request lease for the forwarded model");
+    let stream_at = source
+        .find("Body::from_stream(")
+        .expect("the response body must still stream the upstream bytes");
+    assert!(
+        lease_at < stream_at,
+        "the mapped body stream must sit after the `request_lease` call that creates the lease"
+    );
+    let open = stream_at + "Body::from_stream(".len() - 1;
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, byte) in source[open..].bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body_stream = &source[stream_at
+        ..close
+            .expect("the mapped body stream expression must close; the lease pin reads it whole")];
+    assert!(
+        body_stream.contains("let _held = &lease;"),
+        "the mapped body stream must capture the lease; without `let _held = &lease;` the idle sweep can unload a model mid-generation: {body_stream}"
+    );
+}
+
 /// The memory-bar sum (server side, where the honesty rule lives): it sums
 /// the per-slot `engine_report` figures the scheduler anchored — one figure per
 /// model even when the same container occupies two slots — and answers `None`

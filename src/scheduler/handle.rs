@@ -190,6 +190,23 @@ pub struct SchedulerHandle {
     pub(super) health: Arc<SchedulerHealth>,
 }
 
+/// RAII lease for one proxied request: the idle sweep treats the model as busy
+/// until the lease drops (stream end, forward error, or client abort), and the
+/// drop restarts the idle clock. Mirrors the actor-side release guards' shape:
+/// every exit lands exactly one end, a panic included.
+pub struct RequestLease {
+    tx: mpsc::UnboundedSender<ActorMsg>,
+    model: String,
+}
+
+impl Drop for RequestLease {
+    fn drop(&mut self) {
+        let _ = self.tx.send(ActorMsg::RequestEnd {
+            model: self.model.clone(),
+        });
+    }
+}
+
 impl SchedulerHandle {
     /// Test-only handle over a dummy channel: for unit tests that need an
     /// `ApiState` but never issue scheduler commands (no actor is spawned).
@@ -372,6 +389,21 @@ impl SchedulerHandle {
         });
     }
 
+    /// Marks `model` busy for the idle sweep until the returned lease drops: the
+    /// proxy holds it for the forwarded response's whole stream, so a long
+    /// generation is never unloaded mid-request. The drop restarts the idle
+    /// clock. A dropped actor makes both sends no-ops.
+    #[must_use]
+    pub fn request_lease(&self, model: &str) -> RequestLease {
+        let _ = self.tx.send(ActorMsg::RequestBegin {
+            model: model.to_string(),
+        });
+        RequestLease {
+            tx: self.tx.clone(),
+            model: model.to_string(),
+        }
+    }
+
     /// Re-scans `ModelConf` (hot reload): the catalog and its error report
     /// refresh atomically from the actor's single writer.
     ///
@@ -380,6 +412,23 @@ impl SchedulerHandle {
     /// [`SchedulerError::ActorGone`] when the actor is no longer running.
     pub async fn reload(&self) -> Result<Reply, SchedulerError> {
         self.call(Command::Reload).await
+    }
+
+    /// Applies one category's idle-unload threshold at runtime (the page's
+    /// auto-unload control). The caller persists the value first; this command
+    /// carries the landed seconds, and the actor's next sweep tick honors it.
+    /// `0` disables the category's idle unload.
+    ///
+    /// # Errors
+    ///
+    /// [`SchedulerError::ActorGone`] when the actor is no longer running.
+    pub async fn set_idle_timeout(
+        &self,
+        category: CategoryId,
+        seconds: u64,
+    ) -> Result<Reply, SchedulerError> {
+        self.call(Command::SetIdleTimeout { category, seconds })
+            .await
     }
 
     /// Catalog snapshot (reads are snapshots owned by the actor).

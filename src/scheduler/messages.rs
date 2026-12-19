@@ -107,6 +107,19 @@ pub(super) enum ActorMsg {
     Touch {
         model: String,
     },
+    /// A proxied request is about to reach `model` (fire-and-forget): the sweep
+    /// must not unload a model that is serving a live request, however old that
+    /// request's start time is. Paired with exactly one `RequestEnd` from the
+    /// lease's Drop, whatever exit the forward takes.
+    RequestBegin {
+        model: String,
+    },
+    /// A proxied request's stream ended or the request failed (fire-and-forget):
+    /// the idle clock restarts here, so the threshold counts idleness *after*
+    /// the request, never from its start.
+    RequestEnd {
+        model: String,
+    },
     /// One witness reading taken while `model` serves (§0.4 measured cost). The
     /// sampler reports only what the card shows; the actor decides what to charge —
     /// preferring the driver's per-process attribution and subtracting tenants that

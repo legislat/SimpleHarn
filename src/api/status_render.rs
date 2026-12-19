@@ -80,6 +80,10 @@ pub(super) async fn render_status_document(state: &ApiState, scheduler: &Schedul
                 Some(model) => Value::String(model),
                 None => Value::Null,
             };
+            // The effective idle threshold: the runtime override from
+            // `/har/config/idle`, else the boot config. The page's auto-unload
+            // control renders this value, so it must be the one the sweep uses.
+            value["idle_timeout_s"] = json!(state.idle_timeout_s(cat.id));
             // Additive display field: the effective label is
             // ALWAYS present (the trimmed `label`, else the id), so the page reads
             // one field and never re-derives the fallback. The id next to it

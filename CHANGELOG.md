@@ -34,6 +34,15 @@ re-tagged.
 
 ## Unreleased
 
+### Added
+
+- The control page now sets an idle auto-unload timer for each category. The
+  category tab carries a YES/NO switch and minutes plus seconds fields, with
+  10 minutes as the prefill. The value writes back to `idle_timeout_s` in
+  `simpleharn.json` and applies to the running sweep after the write lands. A
+  live request holds the sweep off, and the request's end restarts the idle
+  clock. `0` disables the timer.
+
 ### Security
 
 - The dependency audit is clean again. The lockfile moves serde_json to

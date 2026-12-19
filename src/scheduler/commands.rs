@@ -725,6 +725,15 @@ impl ActorState {
                 let (Some(occupant), None) = (&slot.occupant, slot.job) else {
                     return false;
                 };
+                // A live proxied request is activity, whatever its start time:
+                // the proxy holds a lease for the stream's whole life.
+                if self
+                    .in_flight
+                    .get(&occupant.model)
+                    .is_some_and(|count| *count > 0)
+                {
+                    return false;
+                }
                 // Same window [`ActorState::is_committed_release_target`]
                 // guards in `on_swap`: the sweep's `job.is_none()` spare
                 // never covers a cross-slot victim, so consult the commitment.
@@ -761,5 +770,53 @@ impl ActorState {
     /// Records a proxy-side use of `model` (last-use input for the idle sweep).
     pub(super) fn touch_model(&mut self, model: &str) {
         self.last_used.insert(model.to_string(), Instant::now());
+    }
+
+    /// Records a proxied request's start for `model` (idle-sweep guard). The
+    /// proxy holds the lease until the stream ends, so a live request is never
+    /// "idle" however old its start.
+    pub(super) fn begin_request(&mut self, model: &str) {
+        *self.in_flight.entry(model.to_string()).or_insert(0) += 1;
+    }
+
+    /// Records a proxied request's end: the count falls and the idle clock
+    /// restarts, so the threshold counts idleness after the request. A missing
+    /// begin (a dropped actor or a raced lease) is clamped at 0, never an
+    /// underflow.
+    pub(super) fn end_request(&mut self, model: &str) {
+        if let Some(count) = self.in_flight.get_mut(model) {
+            *count = count.saturating_sub(1);
+        }
+        if self.in_flight.get(model) == Some(&0) {
+            self.in_flight.remove(model);
+        }
+        self.touch_model(model);
+    }
+
+    /// Applies a landed idle-threshold change to the live scheduler. The actor
+    /// owns this runtime copy of the config; the page's handler persists the
+    /// value first and sends this only after the bytes reached the boot file, so
+    /// the file stays king and the sweep changes no earlier than the write.
+    /// An unknown category is a caller bug: it is refused, never silently
+    /// dropped.
+    pub(super) fn on_set_idle_timeout(
+        &mut self,
+        category: CategoryId,
+        seconds: u64,
+        reply: Waiter,
+    ) {
+        let Some(entry) = self
+            .cfg
+            .categories
+            .iter_mut()
+            .find(|cat| cat.id == category)
+        else {
+            let _ = reply.send(Err(SchedulerError::InvariantViolation {
+                reason: format!("SetIdleTimeout names unknown category {category}"),
+            }));
+            return;
+        };
+        entry.idle_timeout_s = seconds;
+        let _ = reply.send(Ok(Reply::Done));
     }
 }

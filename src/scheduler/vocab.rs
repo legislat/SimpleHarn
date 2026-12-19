@@ -67,6 +67,11 @@ pub enum Command {
     UnloadAll,
     /// Re-scan `ModelConf` (hot reload).
     Reload,
+    /// Apply one category's idle-unload threshold at runtime: the page's
+    /// auto-unload control. The handler persists the value to the boot config
+    /// first and sends this only after the bytes landed; the sweep honors it on
+    /// the next tick. `seconds` 0 disables the category's idle unload.
+    SetIdleTimeout { category: CategoryId, seconds: u64 },
 }
 
 /// Swap lifecycle states (the LOCKED graph).

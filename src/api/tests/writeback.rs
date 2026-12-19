@@ -169,6 +169,11 @@ fn the_control_write_backs_run_on_a_blocking_thread() {
             vec!["persist_default_model("],
         ),
         (
+            "async fn set_idle_timeout(",
+            "idle_overrides",
+            vec!["persist_idle_timeout("],
+        ),
+        (
             "async fn har_config_model(",
             "\"status\": \"edited\"",
             vec!["set_flags_on_file(", "crate::model::fingerprint("],
@@ -178,11 +183,13 @@ fn the_control_write_backs_run_on_a_blocking_thread() {
             .find(head)
             .unwrap_or_else(|| panic!("{head} is still here"));
         let close = source[start..]
-            .find(if head.contains("set_default_model") {
-                "\n    }\n"
-            } else {
-                "\n}\n"
-            })
+            .find(
+                if head.contains("set_default_model") || head.contains("set_idle_timeout") {
+                    "\n    }\n"
+                } else {
+                    "\n}\n"
+                },
+            )
             .unwrap_or_else(|| panic!("{head} closes where expected"));
         let body = &source[start..start + close];
         assert!(
@@ -337,21 +344,22 @@ fn config_persistence_is_answered_only_after_the_bytes_read_back() {
 /// power-loss falsifier** (the same honesty label `model::writeback` puts on
 /// its own tripwire: a crash rig is card-window material).
 /// What it holds is the shape the durability line is made of:
-/// [`persist_default_model`] — the only runtime writer of the file the harness
-/// re-reads at boot under `deny_unknown_fields` — publishes its temp and its
-/// `.json.bak` copy through the same flushed `write_synced` door as the yaml
-/// publisher and the first-run config writer, and reaches no cache-only
-/// create/copy primitive in the body. Routing either publish back through the
-/// cache-only primitive turns this red; that is exactly the shape in which a
-/// rename could expose bytes the volume was never told to commit while the
-/// last API answer said `persisted: true`. Comments are stripped before the
+/// [`persist_category_field`] — the shared runtime writer core every category
+/// write-back reaches (`default_model`, `idle_timeout_s`) and the only code that
+/// publishes the file the harness re-reads at boot under `deny_unknown_fields` —
+/// publishes its temp and its `.json.bak` copy through the same flushed
+/// `write_synced` door as the yaml publisher and the first-run config writer, and
+/// reaches no cache-only create/copy primitive in the body. Routing either publish
+/// back through the cache-only primitive turns this red; that is exactly the shape
+/// in which a rename could expose bytes the volume was never told to commit while
+/// the last API answer said `persisted: true`. Comments are stripped before the
 /// match, so prose cannot satisfy or fake the asserts.
 #[test]
 fn the_boot_config_publish_flushes_through_write_synced() {
     let source = include_str!("../config_persist.rs");
     let start = source
-        .find("fn persist_default_model(")
-        .expect("persist_default_model is still here");
+        .find("fn persist_category_field(")
+        .expect("persist_category_field is still here");
     let rest = &source[start..];
     let end = rest
         .find("\n}\n")

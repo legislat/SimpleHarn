@@ -18,6 +18,7 @@ use axum::{Json, Router};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio_stream::StreamExt;
 use tower_http::{
     compression::CompressionLayer,
     trace::{DefaultOnFailure, TraceLayer},
@@ -333,6 +334,11 @@ async fn proxy(
         reason: format!("body must be JSON: {rejection}"),
     })?;
     let (model, port, serve_id) = ensure_target(&listener, &body).await?;
+    // The request is live from here to the response stream's end. The lease keeps
+    // the idle sweep off this model while it serves, so a long generation is not
+    // unloaded mid-stream; moving it into the body stream ties its life to the
+    // stream, and its drop restarts the idle clock.
+    let lease = listener.api.scheduler.request_lease(&model);
     // Forward the request target the client actually sent.
     // `uri.path()` alone silently dropped the query string, so an engine-side
     // `?api-key=` or engine-specific flag never arrived. `path_and_query()` is
@@ -483,7 +489,14 @@ async fn proxy(
         }
     }
     response
-        .body(Body::from_stream(upstream.bytes_stream()))
+        .body(Body::from_stream(upstream.bytes_stream().map(
+            move |chunk| {
+                // The lease lives exactly as long as this stream; the reference keeps
+                // the closure's capture of it.
+                let _held = &lease;
+                chunk
+            },
+        )))
         .map_err(|error| ApiError::Internal {
             reason: error.to_string(),
         })

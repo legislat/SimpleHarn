@@ -64,7 +64,7 @@ use status_render::{
 
 mod config_persist;
 
-use config_persist::{har_config_default, har_config_logging, har_config_model};
+use config_persist::{har_config_default, har_config_idle, har_config_logging, har_config_model};
 
 #[cfg(test)]
 use config_persist::{
@@ -734,6 +734,15 @@ pub struct ApiState {
     /// the boot config (the yaml/json stays the source of truth; overrides
     /// persist back to it on every set).
     default_overrides: Arc<Mutex<BTreeMap<CategoryId, Option<String>>>>,
+    /// Runtime `idle_timeout_s` overrides from `/har/config/idle`, layered over
+    /// the boot config like [`ApiState::default_overrides`]: the JSON stays the
+    /// source of truth and every set persists back to it. 0 disables.
+    idle_overrides: Arc<Mutex<BTreeMap<CategoryId, u64>>>,
+    /// Serializes one idle-threshold write's persist -> override -> scheduler
+    /// apply, so concurrent posts cannot commit the file in one order and the
+    /// override/sweep in another. Async because the guard is held across the
+    /// scheduler round trip.
+    idle_apply: Arc<tokio::sync::Mutex<()>>,
     /// Per-field verdict on the boot config file as of the last landing harness
     /// write-back (07[11]: the `/har/status` `config_errors` producer). A boot that
     /// validates dirty never serves a status (an invalid config fails the boot), so the
@@ -810,6 +819,8 @@ impl ApiState {
             ninfer_dialects: Arc::new(NinferDialectCache::fixed(CapacityDialect::Legacy)),
             boot: Arc::new(std::sync::RwLock::new(boot)),
             default_overrides: Arc::new(Mutex::new(BTreeMap::new())),
+            idle_overrides: Arc::new(Mutex::new(BTreeMap::new())),
+            idle_apply: Arc::new(tokio::sync::Mutex::new(())),
             config_errors: Arc::new(Mutex::new(Vec::new())),
             usage: Arc::new(Mutex::new(HashMap::new())),
             control_token,
@@ -1173,6 +1184,25 @@ impl ApiState {
                 .find(|cat| cat.id == category)
                 .and_then(|cat| cat.default_model.clone()),
         }
+    }
+
+    /// The effective idle-auto-unload threshold for a category in seconds:
+    /// runtime override, else boot config. 0 disables the category's idle unload.
+    #[must_use]
+    pub fn idle_timeout_s(&self, category: CategoryId) -> u64 {
+        if let Some(seconds) = self
+            .idle_overrides
+            .lock()
+            .expect("idle override lock poisoned by a writer panic")
+            .get(&category)
+        {
+            return *seconds;
+        }
+        self.config
+            .categories
+            .iter()
+            .find(|cat| cat.id == category)
+            .map_or(0, |cat| cat.idle_timeout_s)
     }
 
     /// Records the per-field validation verdict on the boot config file, replacing
@@ -1690,6 +1720,7 @@ pub fn control_router(api: Arc<ApiState>) -> Router {
         .route("/har/config/default", post(har_config_default))
         .route("/har/config/logging", post(har_config_logging))
         .route("/har/config/model", post(har_config_model))
+        .route("/har/config/idle", post(har_config_idle))
         // `/har/*` bodies are small JSON objects; the proxy's ceiling must not be
         // reachable from the control surface.
         .layer(DefaultBodyLimit::max(CONTROL_BODY_LIMIT));

@@ -287,6 +287,68 @@ const driver = `
   check("panel head shows the active tab's default",
     textOf(document.getElementById("sh-main")).includes("default: starlight-synthesis-31b"),
     "no default text in main");
+  // ---- Auto-unload per-category control (operator 2026-12-13): the tab reads
+  // the server's seconds and posts the exact components; the YES/NO flag writes
+  // 0 when switched off, and 10 minutes is the prefill. ----
+  {
+    const panelInputs = findAll(document.getElementById("sh-main"), "input");
+    const idleBox = panelInputs.find((i) => i.attrs["aria-label"] === "RP auto-unload");
+    const idleMinutes = panelInputs.find((i) => i.attrs["aria-label"] === "RP auto-unload minutes");
+    const idleSeconds = panelInputs.find((i) => i.attrs["aria-label"] === "RP auto-unload seconds");
+    check("the tab carries the auto-unload control from the server value",
+      !!idleBox && idleBox.checked === false && idleBox.attrs.checked === undefined &&
+        !!idleMinutes && idleMinutes.value === "10" &&
+        !!idleSeconds && idleSeconds.value === "0" &&
+        idleMinutes.disabled === true && idleSeconds.disabled === true,
+      "box=" + (idleBox ? JSON.stringify(idleBox.attrs) : "missing") +
+        " minutes=" + (idleMinutes ? idleMinutes.value : "missing") +
+        " seconds=" + (idleSeconds ? idleSeconds.value : "missing"));
+    globalThis.posts = [];
+    idleBox.checked = true; // a browser flips the box before the change fires
+    idleBox.dispatch("change", { target: idleBox });
+    for (let i = 0; i < 20 && !(globalThis.posts || []).some((p) => p.path === "/har/config/idle"); i += 1) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const idlePost = (globalThis.posts || []).find((p) => p.path === "/har/config/idle");
+    check("auto-unload YES posts the prefill as seconds",
+      !!idlePost &&
+        idlePost.body === JSON.stringify({ category: "RP", idle_timeout_s: 600 }),
+      idlePost ? idlePost.body : "no POST");
+
+    // Exact seconds: 90 s must render 1 m 30 s, and editing a component posts the
+    // exact total — never a rounded minute, and never a write from an empty field.
+    const sd = fixtures["/har/status"];
+    const originalIdle = sd.categories[1].idle_timeout_s;
+    sd.categories[1].idle_timeout_s = 90;
+    applyState({ ...sd, models: fixtures["/har/models"].data });
+    const findIdle = (suffix) =>
+      findAll(document.getElementById("sh-main"), "input")
+        .find((i) => i.attrs["aria-label"] === "RP auto-unload " + suffix);
+    const m90 = findIdle("minutes");
+    const s90 = findIdle("seconds");
+    check("the control shows exact minutes and seconds",
+      !!m90 && m90.value === "1" && !!s90 && s90.value === "30" && s90.disabled === false,
+      "minutes=" + (m90 ? m90.value : "missing") + " seconds=" + (s90 ? s90.value : "missing"));
+    globalThis.posts = [];
+    s90.value = "45";
+    s90.dispatch("change", { target: s90 });
+    for (let i = 0; i < 20 && !(globalThis.posts || []).some((p) => p.path === "/har/config/idle"); i += 1) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const exactPost = (globalThis.posts || []).find((p) => p.path === "/har/config/idle");
+    check("editing seconds posts the exact total",
+      !!exactPost && exactPost.body === JSON.stringify({ category: "RP", idle_timeout_s: 105 }),
+      exactPost ? exactPost.body : "no POST");
+    globalThis.posts = [];
+    m90.value = "";
+    m90.dispatch("change", { target: m90 });
+    await new Promise((r) => setTimeout(r, 0));
+    check("an empty component reverts and writes nothing",
+      m90.value === "1" && !(globalThis.posts || []).some((p) => p.path === "/har/config/idle"),
+      "minutes=" + m90.value + " posts=" + JSON.stringify(globalThis.posts));
+    sd.categories[1].idle_timeout_s = originalIdle;
+    applyState({ ...sd, models: fixtures["/har/models"].data });
+  }
   // Bars above the tab strip (operator 2026-11-01): headline, memory, controls.
   const hdrWrap = document.getElementById("sh-header").children[0];
   check("memory bars sit above the tab strip",

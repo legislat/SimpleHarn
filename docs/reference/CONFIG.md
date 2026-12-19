@@ -53,7 +53,7 @@ inert: they change nothing, warn nothing, and grant nothing.
 | `internal_host` | `127.0.0.1` | Bind address. `0.0.0.0` publishes to the LAN. Set `control_token` first; a non-loopback bind with no control token refuses boot unless `allow_unauthenticated_network_bind` is true; see the Security note in `README.md`. |
 | `control_token` | *unset* | When set, every route except the page assets requires it, on `X-Har-Token` or `Authorization: Bearer`. `SIMPLEHARN_TOKEN` overrides it and keeps the secret out of the file. |
 | `allow_unauthenticated_network_bind` | `false` | Explicit opt-in to publish a non-loopback `internal_host` with no control token. False: boot refuses the open bind before any listener binds and names both remedies (set a token, or set this key true). True: boot proceeds and the page keeps its `lan_open_without_token` warning on every status read. Loopback binds never consult it; a resolved token never consults it. The write-back stamps it (default and opt-in alike), so the file states the posture. |
-| `categories` | four defaults | Per-category `id`, optional `label`, `public_port`, `max_models` (1-6 for AUX, exactly 1 otherwise), `default_model`, `evictable_by`, `idle_timeout_s` (0 = never), `control` (exactly one), and `engine_ports` (empty = automatic plan; a non-empty list must name exactly `max_models` ports). An omitted `evictable_by` and an empty list mean the same: nobody may evict that category. Boot names every non-WORK category left with no evictor. |
+| `categories` | four defaults | Per-category `id`, optional `label`, `public_port`, `max_models` (1-6 for AUX, exactly 1 otherwise), `default_model`, `evictable_by`, `idle_timeout_s` (0 = never; the control page sets it per category as minutes and seconds), `control` (exactly one), and `engine_ports` (empty = automatic plan; a non-empty list must name exactly `max_models` ports). An omitted `evictable_by` and an empty list mean the same: nobody may evict that category. Boot names every non-WORK category left with no evictor. |
 | `vram_total_gb` | `72.0` | Admission ceiling. First start normally **detects it** (NVML total, floored to 0.1 GiB). This default survives only a failed card probe. Every boot warns when the stored value and the card disagree beyond `witness_tolerance_gb`. It never repairs the value. |
 | `vram_reserve_gb` | `2.0` | Card GiB kept unreachable: the gate subtracts it before it compares (DOCTRINE item 4). It is also the foreign-residency allowance for a `whole` launch floor: a `whole` row counts the card as free when the witness reaches `total - reserve`, so unreclaimable foreign VRAM (the desktop, a driver) may use up to this many GiB. A workstation whose desktop holds more than the reserve keeps `whole` rows refused until the reserve is raised to cover it. |
 | `ram_reserve_gb` | `8.0` | Host GiB kept unreachable for CPU-resident loads: the RAM gate subtracts it before it compares. The RAM twin of `vram_reserve_gb` on its own resource (operator ruling 2026-11-05). The OS and the desktop need the headroom, and a refused load costs one retry. |
@@ -106,7 +106,11 @@ Each entry in `categories` declares one category. The keys:
 - `evictable_by`: the categories that may evict this one. An omitted key and
   an empty list mean the same: nobody may evict that category. Boot names
   every non-WORK category left with no evictor.
-- `idle_timeout_s`: idle timeout in seconds; `0` means never.
+- `idle_timeout_s`: idle timeout in seconds; `0` means never. The category tab
+  on the control page sets this key as minutes and seconds. A change persists to
+  the config and applies to the running sweep after the write lands. The sweep
+  unloads a category's model after that many idle seconds on its listener. A live
+  request holds the sweep off, and the request's end restarts the idle clock.
 - `control`: marks the control listener, which hosts the control page and
   the `/har/*` routes. Exactly one category carries it.
 - `engine_ports`: the per-slot engine port plan the harness assigns. An empty
