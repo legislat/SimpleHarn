@@ -548,8 +548,9 @@ pub trait EngineRuntime: Send + Sync {
     async fn save_container_log(&self, _model: &str, _text: &str) {}
 
     /// Fit seam: run ONE harness-internal probe command — the config's
-    /// sibling `llama-fit-params.exe` with a printed projection or `--version`
-    /// — and report the attempt class ([`ProbeOutcome`]) instead of an
+    /// platform-native sibling `llama-fit-params` (`llama-fit-params.exe` on
+    /// Windows) with a printed projection or `--version` — and report the
+    /// attempt class ([`ProbeOutcome`]) instead of an
     /// erased failure: only a timeout is retryable, and the retry policy
     /// lives in the scheduler. A refused or failed attempt stays terminal
     /// here (the process runtime names it with its own warn); the caller
@@ -559,8 +560,8 @@ pub trait EngineRuntime: Send + Sync {
     /// environment — the one-gate discipline); it is NOT an engine
     /// spawn: no ticket, no port, no log file, nothing registered. Default
     /// [`ProbeOutcome::Failed`]: only the process runtime answers, so every
-    /// mock is inert and `cargo test` never execs a real
-    /// `llama-fit-params.exe`.
+    /// mock is inert and `cargo test` never execs a real platform-native
+    /// fit-probe binary `llama-fit-params` (`llama-fit-params.exe` on Windows).
     async fn run_probe_command(
         &self,
         _program: &std::path::Path,

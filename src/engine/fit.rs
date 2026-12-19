@@ -1,7 +1,8 @@
 //! The llama "Fit" cost class.
 //!
-//! The engine's own word before it spawns: `llama-fit-params.exe` (the sibling
-//! of config `llama_server_exe`) run with `--fit-print on` prints
+//! The engine's own word before it spawns: the platform-native sibling
+//! `llama-fit-params` (`llama-fit-params.exe` on Windows) of config
+//! `llama_server_exe` run with `--fit-print on` prints
 //! `NAME model ctx compute` in MiB per device, computed by the same fit code
 //! the server allocates with. This module owns the PURE half of that contract:
 //! the memory-relevant arg subset, the strict stdout parser, the booking
@@ -27,7 +28,11 @@ use std::time::Duration;
 
 /// The sibling tool that answers `--fit-print` (the server itself never does —
 /// `GOTCHAS` `[doc]`: b11669 serve logs carry zero memory lines).
-pub(crate) const FIT_TOOL_NAME: &str = "llama-fit-params.exe";
+pub(crate) const FIT_TOOL_NAME: &str = if cfg!(windows) {
+    "llama-fit-params.exe"
+} else {
+    "llama-fit-params"
+};
 
 /// The argv that prints the tool's version: the version-lock epoch checked at
 /// boot AND at launch (cache identity: a figure belongs to the calculator that
@@ -161,10 +166,10 @@ impl FitRow {
     }
 }
 
-/// Resolves the calculator the config implies: the sibling
-/// `llama-fit-params.exe` of `llama_server_exe` (config is king — the tool is
-/// version-locked to the binary about to serve because both paths derive from
-/// the one configured path).
+/// Resolves the calculator the config implies: the platform-native sibling
+/// `llama-fit-params` (`llama-fit-params.exe` on Windows) of `llama_server_exe`
+/// (config is king — the tool is version-locked to the binary about to serve
+/// because both paths derive from the one configured path).
 #[must_use]
 pub(crate) fn resolve_tool(llama_server_exe: &Path) -> PathBuf {
     llama_server_exe.with_file_name(FIT_TOOL_NAME)
@@ -646,14 +651,23 @@ mod tests {
     fn the_tool_is_the_config_sibling() {
         // The sibling rule is pure path derivation, so the pin needs only a
         // directory this host parses; the server exe carries this host's
-        // exe-suffix shape and the tool keeps the compiled-in name.
+        // exe-suffix shape and the tool resolves the platform-native name.
         let dir = Path::new(if cfg!(windows) {
             r"D:\llama"
         } else {
             "/opt/llama"
         });
         let exe = dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));
-        assert_eq!(resolve_tool(&exe), dir.join(FIT_TOOL_NAME));
+        let expected = if cfg!(windows) {
+            dir.join("llama-fit-params.exe")
+        } else {
+            dir.join("llama-fit-params")
+        };
+        assert_eq!(
+            resolve_tool(&exe),
+            expected,
+            "the sibling is the platform-native fit tool"
+        );
     }
 
     #[test]

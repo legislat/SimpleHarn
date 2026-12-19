@@ -7,7 +7,7 @@ use crate::scheduler::{FitEntry, SchedulerHandle};
 /// call, one per row call, in arrival order — each item a full attempt
 /// class ([`ProbeOutcome`]); an exhausted queue answers `Failed` (the tool
 /// did not answer, terminal, never retried). It NEVER spawns: `cargo test`
-/// must never exec a real `llama-fit-params.exe`, and a load reaching this
+/// must never exec a real `llama-fit-params` binary, and a load reaching this
 /// runtime is a test bug.
 struct FitProbeRuntime {
     calls: Mutex<Vec<(String, Vec<String>)>>,
@@ -96,6 +96,16 @@ impl crate::engine::EngineRuntime for FitProbeRuntime {
 /// parser pins, so the end-to-end expectation is the ruling's own number.
 const FIT_CAPTURED: &str = "CUDA0 21484 8853 1380\nHost 994 0 296\n";
 
+/// Platform-native server binary path for test fixtures.
+fn native_server_exe(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Platform-native fit tool binary path for test fixtures.
+fn native_fit_tool(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join(format!("llama-fit-params{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// Config with the probe switched on (margin 0.5, no surcharge — this row
 /// carries no mmproj) and the tool path under `tool_dir`.
 fn fit_config(tool_dir: &std::path::Path) -> crate::config::AppConfig {
@@ -103,7 +113,7 @@ fn fit_config(tool_dir: &std::path::Path) -> crate::config::AppConfig {
         r#"{"engines": {"llama": {"fit_probe": true, "fit_margin_gb": 0.5}}}"#,
     )
     .expect("valid");
-    cfg.llama_server_exe = Some(tool_dir.join("llama-server.exe"));
+    cfg.llama_server_exe = Some(native_server_exe(tool_dir));
     cfg
 }
 
@@ -111,8 +121,8 @@ fn fit_config(tool_dir: &std::path::Path) -> crate::config::AppConfig {
 /// warn, not a silent skip): a zero-byte stand-in is enough, the mock
 /// runtime is what answers, the file is only ever stat'ed.
 fn seed_fit_tools(dir: &std::path::Path) {
-    std::fs::write(dir.join("llama-server.exe"), b"MZ").expect("server stand-in");
-    std::fs::write(dir.join("llama-fit-params.exe"), b"MZ").expect("tool stand-in");
+    std::fs::write(native_server_exe(dir), b"MZ").expect("server stand-in");
+    std::fs::write(native_fit_tool(dir), b"MZ").expect("tool stand-in");
 }
 
 /// State carrying one fit-capable row and the live calibration, never
@@ -427,7 +437,7 @@ async fn a_rescan_or_a_calculator_swap_retires_the_session_stamp() {
     seat_spawn(&mut state, &entry, &ticket, 19_305);
     state.on_fit_version(
         state.fit_gen(),
-        &dir.join("llama-fit-params.exe"),
+        &native_fit_tool(&dir),
         Some("b11669".to_string()),
     );
     state.witness("fitretire-row", &ticket, 11.0);
@@ -444,7 +454,7 @@ async fn a_rescan_or_a_calculator_swap_retires_the_session_stamp() {
     );
     state.on_fit_version(
         state.fit_gen(),
-        &dir.join("llama-fit-params.exe"),
+        &native_fit_tool(&dir),
         Some("b20000".to_string()),
     );
     assert!(
@@ -805,7 +815,7 @@ fn a_replaced_calculator_voids_every_projection() {
     );
     let mut row = fit_llama_entry(&dir, "epoch-row");
     row.fit_gb = Some(31.0);
-    let tool = dir.join("llama-fit-params.exe");
+    let tool = native_fit_tool(&dir);
     state.catalog = vec![row];
     state
         .fit_versions
@@ -851,7 +861,7 @@ fn an_unanswered_version_check_is_silence_about_this_pass_only() {
     );
     let mut row = fit_llama_entry(&dir, "silent-row");
     row.fit_gb = Some(3.0);
-    let tool = dir.join("llama-fit-params.exe");
+    let tool = native_fit_tool(&dir);
     state.catalog = vec![row];
     state
         .fit_versions
@@ -882,7 +892,7 @@ fn a_stale_epoch_fit_answer_is_dropped_at_the_door() {
     let stale = state.fit_gen().wrapping_add(1);
     state.on_fit_row_done(
         stale,
-        &dir.join("llama-fit-params.exe"),
+        &native_fit_tool(&dir),
         "stale-row",
         key,
         Ok((31.0, None)),
@@ -909,7 +919,7 @@ async fn an_admit_hit_books_the_projection_a_proven_change_voids_it() {
 
     // Unstat'able model file (both sides absent): no evidence, figure stands.
     state.fit_cache.insert(
-        (dir.join("llama-fit-params.exe"), key),
+        (native_fit_tool(&dir), key),
         FitEntry {
             gib: 31.0,
             fingerprint: None,
@@ -959,7 +969,7 @@ async fn an_admit_hit_books_the_projection_a_proven_change_voids_it() {
         size: fresh.size + 1,
     };
     state.fit_cache.insert(
-        (dir.join("llama-fit-params.exe"), key),
+        (native_fit_tool(&dir), key),
         FitEntry {
             gib: 31.0,
             fingerprint: Some(stale_stamp),

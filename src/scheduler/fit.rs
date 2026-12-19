@@ -357,9 +357,10 @@ impl ActorState {
         });
     }
 
-    /// The fit tool one row projects with: the sibling
-    /// `llama-fit-params.exe` of the row's EFFECTIVE `llama_server_exe` —
-    /// the row's own override when it carries one, else the config default.
+    /// The fit tool one row projects with: the platform-native sibling
+    /// `llama-fit-params` (`llama-fit-params.exe` on Windows) of the row's
+    /// EFFECTIVE `llama_server_exe` — the row's own override when it carries
+    /// one, else the config default.
     /// `None` means neither names a binary: the row cannot be projected and
     /// keeps its ladder. Pure path derivation — no filesystem touch, so the
     /// admit turn may call it.
@@ -772,6 +773,16 @@ mod tests {
         }
     }
 
+    /// Platform-native server binary path for test fixtures.
+    fn native_server_exe(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// Platform-native fit tool binary path for test fixtures.
+    fn native_fit_tool(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join(format!("llama-fit-params{}", std::env::consts::EXE_SUFFIX))
+    }
+
     /// State with the probe switched on, a global binary configured (the
     /// cache keys are tool-qualified, so the pins need one), and the
     /// calibration left unset: the refresh gate opens (probe enabled) while
@@ -788,7 +799,7 @@ mod tests {
         let mut cfg =
             crate::config::AppConfig::parse(r#"{"engines": {"llama": {"fit_probe": true}}}"#)
                 .expect("probe on, margin unset");
-        cfg.llama_server_exe = Some(state_dir.join("llama-server.exe"));
+        cfg.llama_server_exe = Some(native_server_exe(&state_dir));
         ActorState::empty(
             cfg,
             state_dir,
@@ -1073,8 +1084,8 @@ mod tests {
         let dir = crate::testutil::temp_dir("fit-two-tools");
         let mut state = fit_probe_state();
         state.cfg.llama_server_exe = None; // every row names its own binary
-        let exe_a = dir.join("a").join("llama-server.exe");
-        let exe_b = dir.join("b").join("llama-server.exe");
+        let exe_a = native_server_exe(&dir.join("a"));
+        let exe_b = native_server_exe(&dir.join("b"));
         let mut row_a = fit_row(&dir, "two-a-row");
         let mut row_b = fit_row(&dir, "two-b-row");
         // Same weights, same flags: identical probe argv, one differing key.
@@ -1092,8 +1103,8 @@ mod tests {
             key_a, key_b,
             "identical argv is the point of this falsifier"
         );
-        let program_a = dir.join("a").join("llama-fit-params.exe");
-        let program_b = dir.join("b").join("llama-fit-params.exe");
+        let program_a = native_fit_tool(&dir.join("a"));
+        let program_b = native_fit_tool(&dir.join("b"));
         assert_ne!(program_a, program_b, "distinct binaries, distinct tools");
         row_a.fit_gb = Some(31.0);
         row_b.fit_gb = Some(29.0);

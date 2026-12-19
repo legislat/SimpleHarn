@@ -50,6 +50,13 @@ sit beside `llama-server.exe`. Then use the row above.
 
 `cpu_offload: true` runs the model on host RAM.
 
+**Fit probe.** When the configuration sets `fit_probe: true`, a source build
+or install must also build and place the sibling `llama-fit-params`
+(`llama-fit-params.exe` on Windows) next to `llama_server_exe`. On Linux the
+pair is `llama-server` and `llama-fit-params`. A server-only build leaves the
+probe warning `fit tool not found` and leaves the llama rows on the cost
+ladder.
+
 **Which binary.** The `llama_server_exe` key in `simpleharn.json` is an
 optional global default. First start detects a `llama-server.exe` on PATH and
 records it. A row may set `llama_server_exe` to pick a different llama.cpp
