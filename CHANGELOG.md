@@ -512,6 +512,12 @@ built 2026-11-07, SHA256
 - A superseded load shows the ledger reason verbatim; a cancel now uses muted
   ink, while a real refusal keeps the fault-red error style.
 
+Tag: `v1.3.4`. Commit: `6adfb85` (release prep). Artifact: `simpleharn.exe`,
+built 2026-11-06, SHA256
+`AF799E81B7F3FCD7689C34AADFDB26C84126A715B01F25635193BC6C1B46B441`, zip
+`SimpleHarn-1.3.4-win-x64.zip` SHA256
+`61E663A5A7E88FE432861C1726C8011905437792A135F682FDF8DF3234607F13`.
+
 ## v1.3.3 - 2026-11-06
 
 ### Added
@@ -536,6 +542,12 @@ built 2026-11-07, SHA256
   measurement sample instead of being booked as complete.
 - `GET /har/log` answers `400 bad_request` for a `limit` that is present but
   not a whole number, instead of silently using the default.
+
+Tag: `v1.3.3`. Commit: `51c29f4` (release prep). Artifact: `simpleharn.exe`,
+built 2026-11-06, SHA256
+`1F6C66176DE2B72EF6A5E6D1CBF5596601FC6388ABFA24ED42E8D7668F790F9F`, zip
+`SimpleHarn-1.3.3-win-x64.zip` SHA256
+`2B480B73D958C4DDE3C8D1D65D00D5A6C9C1C5D157DE4D4794F54E82BFE6B2BB`.
 
 ## v1.3.2 - 2026-11-06
 
