@@ -146,18 +146,34 @@ fn version_report() -> String {
     )
 }
 
-/// The command-line verbs the binary answers instead of booting. Today one:
-/// `import strata <profile.json>` — the yaml lands
-/// on stdout (pipeable bytes, no log decoration), refusals on the tracing
-/// stream. `--apply <row.yaml>` merges the block into the
-/// live row instead of printing it; the merge refuses loudly and writes
-/// nothing. `None` means "not a command line, boot the harness".
+/// One implemented `import` verb: its name and the lane's emit and apply doors.
+struct ImportVerb {
+    name: &'static str,
+    emit: fn(&std::path::Path) -> Result<String, String>,
+    apply:
+        fn(&std::path::Path, &std::path::Path) -> Result<simpleharn::import::ApplyOutcome, String>,
+}
+
+/// The CLI import verbs the binary answers. One row is one engine lane behind
+/// `run_cli`; at present the strata lane is the only implemented verb.
+const IMPORT_VERBS: &[ImportVerb] = &[ImportVerb {
+    name: "strata",
+    emit: simpleharn::import::strata_yaml,
+    apply: simpleharn::import::apply_strata_row,
+}];
+
+/// The command-line verbs the binary answers instead of booting. Each row in
+/// `IMPORT_VERBS` names one engine lane behind `import`: the yaml lands on
+/// stdout (pipeable bytes, no log decoration), refusals on the tracing stream.
+/// `--apply <row.yaml>` merges the block into the live row instead of printing
+/// it; the merge refuses loudly and writes nothing. `None` means "not a command
+/// line, boot the harness".
 fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let first = words.next()?;
     if first != "import" {
         return None;
     }
-    let verb = words.next().unwrap_or_default();
+    let verb_name = words.next().unwrap_or_default();
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
@@ -165,7 +181,11 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
              (prints the row yaml and writes nothing, or merges the block into the row)"
         );
     };
-    if verb != "strata" || path.trim().is_empty() {
+    let Some(verb) = IMPORT_VERBS.iter().find(|verb| verb.name == verb_name) else {
+        usage();
+        return Some(ExitCode::FAILURE);
+    };
+    if path.trim().is_empty() {
         usage();
         return Some(ExitCode::FAILURE);
     }
@@ -185,10 +205,9 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
         }
     };
     let outcome = match row {
-        None => simpleharn::import::strata_yaml(std::path::Path::new(path.trim()))
-            .map(|yaml| print!("{yaml}")),
+        None => (verb.emit)(std::path::Path::new(path.trim())).map(|yaml| print!("{yaml}")),
         Some(row) => {
-            let outcome = simpleharn::import::apply_strata_row(
+            let outcome = (verb.apply)(
                 std::path::Path::new(path.trim()),
                 std::path::Path::new(row.trim()),
             );

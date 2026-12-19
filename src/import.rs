@@ -1,59 +1,147 @@
-//! The one-shot strata profile migration (`simpleharn import strata
-//! <profile.json>`; `--apply`): read a manual profile, emit the row yaml the harness renders
+//! The shared engine-config import skeleton (`simpleharn import strata
+//! <profile.json>`; `--apply`): read a manual profile through the shared reader,
+//! map it to one structured field list, emit the row yaml the harness renders
 //! from, and — only under `--apply <row.yaml>` — merge that block into the live
-//! row. It is the only sanctioned reader of a `C:\Strata` profile — the serve
-//! path never opens one.
+//! row. The strata lane is the skeleton's first and only lane; it is the only
+//! sanctioned reader of a `C:\Strata` profile — the serve path never opens one.
 //!
 //! The output is honest about what a strata profile cannot carry: the
 //! scheduling keys (`category`, `vram_gb`, `cost`, `load_timeout`,
 //! `launch_only_with_at_least_vram_free`) live only in the row, so the emit
 //! says to merge them from the row being replaced and `--apply` preserves them
-//! in place. Harness-forced fields found in the profile (`host`, `port`, key,
-//! the `log` home) are reported as dropped, never obeyed; keys the renderer has
-//! no knob for are listed as not mapped — nothing is ever silently discarded.
+//! in place. The strata template header deliberately keeps its historical
+//! `context` copy-forward line byte-identical even though `context` is
+//! llama-only and inert on strata rows; no other lane emits it. Harness-forced
+//! fields found in the profile (`host`, `port`, key, the `log` home) are
+//! reported as dropped, never obeyed; keys the renderer has no knob for are
+//! listed as not mapped — nothing is ever silently discarded.
 //!
-//! The mapping itself has exactly one writer: `strata_import` reads the
-//! profile into a structured field list; `render_yaml` turns that list into
-//! the stdout document (with its guidance comments) and [`apply_strata_row`]
-//! turns it into the row merge (without them). Neither command boots a
-//! listener, reads the live config, or touches the legacy v3.3 config.
+//! The mapper has exactly one source of row names: the lane mapping table.
+//! `strata_import` reads the profile into a structured field list through the
+//! shared reader and mapper skeleton; `render_yaml` turns that list into the
+//! stdout document (with its guidance comments) and `apply_import` turns it
+//! into the row merge (without them). Neither command boots a listener, reads
+//! the live config, or touches the legacy v3.3 config.
 
 use crate::model::scan::parse_flat_yaml;
 use crate::model::writeback;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The manual-profile keys the harness forces or mints itself: present in a
-/// profile, they are dropped into a comment naming the replacement mechanism.
-const HARNESS_OWNED_KEYS: &[&str] = &["host", "port", "key", "api_key", "log"];
+/// One profile key mapped to its typed row key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KnobMap {
+    /// The key the engine-side profile carries.
+    profile_key: &'static str,
+    /// The row key the mapper emits for that profile key.
+    row_key: &'static str,
+}
 
-/// The manual-profile keys this import maps to row knobs (the mapping itself
-/// lives in [`strata_yaml`], one writer of both facts).
-const MAPPED_KEYS: &[&str] = &[
-    "exe",
-    "args",
-    "cwd",
-    "tokenizer",
-    "lib_dirs",
-    "env",
-    "gpu",
-    "parallel",
-    "vision",
-    "sampling",
-    "uncensored",
-    "model_name",
-];
+/// The per-lane cells the shared import skeleton reads: the target engine, the
+/// profile-to-row mapping table, the harness-owned and launcher-only lists, and
+/// the merge's preserve-list and stale-key prefix.
+struct ImportLane {
+    /// The row `engine:` id this lane imports for.
+    engine: &'static str,
+    /// The typed mappings this lane emits; the single source of row names.
+    mapped: &'static [KnobMap],
+    /// Profile keys the harness forces, dropped and named, never obeyed.
+    harness_owned: &'static [&'static str],
+    /// Profile keys launcher/setup-only reads use: reported, never emitted.
+    launcher_only: &'static [&'static str],
+    /// Row keys `--apply` protects only from stale-prefix deletion; an emitted
+    /// field with one of these keys would still be rewritten normally.
+    preserve_keys: &'static [&'static str],
+    /// Row-key prefix `--apply` deletes when the import no longer emits it.
+    stale_prefix: &'static str,
+}
 
-/// Keys that are launcher/setup-only: the profile may carry them, but the
-/// harness serve path (`serve.server`) does not read them. The import reports
-/// them as launcher-only and never emits a row knob.
-const LAUNCHER_ONLY_KEYS: &[&str] = &["gpus_asked"];
+impl ImportLane {
+    /// Whether `key` is a mapped profile key of this lane.
+    fn is_mapped(&self, key: &str) -> bool {
+        self.mapped.iter().any(|entry| entry.profile_key == key)
+    }
 
-/// One profile read through the import mapping: the row fields the profile can
-/// carry, in render order, plus the honesty notes. The emit path prints all of
-/// it; the apply path merges only [`fields`](Self::fields) — the comments are
-/// stdout guidance, never row bytes.
-struct StrataImport {
+    /// The row key this lane emits for `profile_key`.
+    ///
+    /// # Panics
+    ///
+    /// If the lane mapping table has no entry for a key its mapper reads.
+    fn mapped_row(&self, profile_key: &str) -> &'static str {
+        self.mapped
+            .iter()
+            .find(|entry| entry.profile_key == profile_key)
+            .expect("the lane mapping table has an entry for every mapped profile key")
+            .row_key
+    }
+}
+
+/// The strata lane: the profile keys the harness forces or mints itself are
+/// dropped into a comment naming the replacement mechanism, and the mapping
+/// names every typed knob the lane can emit.
+const STRATA_LANE: ImportLane = ImportLane {
+    engine: "strata",
+    mapped: &[
+        KnobMap {
+            profile_key: "exe",
+            row_key: "strata_exe",
+        },
+        KnobMap {
+            profile_key: "args",
+            row_key: "strata_args",
+        },
+        KnobMap {
+            profile_key: "cwd",
+            row_key: "strata_cwd",
+        },
+        KnobMap {
+            profile_key: "tokenizer",
+            row_key: "strata_tokenizer",
+        },
+        KnobMap {
+            profile_key: "lib_dirs",
+            row_key: "strata_lib_dirs",
+        },
+        KnobMap {
+            profile_key: "env",
+            row_key: "strata_env",
+        },
+        KnobMap {
+            profile_key: "gpu",
+            row_key: "strata_gpu",
+        },
+        KnobMap {
+            profile_key: "parallel",
+            row_key: "strata_parallel",
+        },
+        KnobMap {
+            profile_key: "vision",
+            row_key: "strata_vision",
+        },
+        KnobMap {
+            profile_key: "sampling",
+            row_key: "strata_sampling",
+        },
+        KnobMap {
+            profile_key: "uncensored",
+            row_key: "strata_uncensored",
+        },
+        KnobMap {
+            profile_key: "model_name",
+            row_key: "serve_model",
+        },
+    ],
+    harness_owned: &["host", "port", "key", "api_key", "log"],
+    launcher_only: &["gpus_asked"],
+    preserve_keys: &["strata_python"],
+    stale_prefix: "strata_",
+};
+
+/// One profile read into the shared skeleton's structured field list: the row
+/// fields the profile can carry, in render order, plus the honesty notes. The
+/// emit path prints all of it; the apply path merges only
+/// [`fields`](Self::fields) — the comments are stdout guidance, never row bytes.
+struct ImportReport {
     /// The `key: value` pairs the profile declares, in the order they render.
     fields: Vec<(String, String)>,
     /// Harness-owned profile keys found and dropped (named, never obeyed).
@@ -65,30 +153,89 @@ struct StrataImport {
     serve_model_absent: bool,
 }
 
-/// Reads one strata profile into the [`StrataImport`] field list — the one
+/// Reads one JSON profile through the shared reader: a BOM is ignored, the same
+/// shape the engine itself tolerates, and only a top-level object is accepted.
+///
+/// # Arguments
+///
+/// * `profile_path` - the manual profile JSON to read.
+///
+/// # Errors
+///
+/// The refusal sentence naming an unreadable file or JSON that is not a
+/// top-level object.
+fn read_profile_json(
+    profile_path: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let text = std::fs::read_to_string(profile_path)
+        .map_err(|e| format!("cannot read {}: {e}", profile_path.display()))?;
+    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(json).map_err(|e| {
+        format!(
+            "{} is not a JSON object profile: {e}",
+            profile_path.display()
+        )
+    })
+}
+
+/// The lane's harness-owned profile keys that are present in `root`, named in
+/// lane-table order and never obeyed.
+fn harness_owned_present(
+    lane: &ImportLane,
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<&'static str> {
+    lane.harness_owned
+        .iter()
+        .copied()
+        .filter(|key| root.contains_key(*key))
+        .collect()
+}
+
+/// Appends every root key the lane does not map, drop, or report launcher-only,
+/// in sorted map order, to the honesty list.
+fn add_unmapped_root_keys(
+    lane: &ImportLane,
+    root: &serde_json::Map<String, serde_json::Value>,
+    owned: &[&'static str],
+    unmapped: &mut Vec<String>,
+) {
+    unmapped.extend(
+        root.keys()
+            .filter(|key| {
+                !lane.is_mapped(key.as_str())
+                    && !owned.contains(&key.as_str())
+                    && !lane.launcher_only.contains(&key.as_str())
+            })
+            .cloned(),
+    );
+}
+
+/// The unmapped note for a present launcher-only profile key: the historical
+/// strata wording for `gpus_asked`, and generic wording for every other lane.
+fn launcher_only_note(key: &str) -> String {
+    if key == "gpus_asked" {
+        "gpus_asked (launcher-only; serve.server does not read it)".to_string()
+    } else {
+        format!("{key} (launcher-only; the serve path does not read it)")
+    }
+}
+
+/// Reads one strata profile into the [`ImportReport`] field list — the one
 /// writer of the profile→row mapping, shared by both command paths.
 ///
 /// # Arguments
 ///
-/// * `profile_path` - the manual profile JSON to read (a BOM is ignored, the
-///   same shape the engine itself tolerates).
+/// * `profile_path` - the manual profile JSON to read.
 ///
 /// # Errors
 ///
 /// The refusal sentence naming what made the file unusable as an import
 /// source: unreadable file, JSON that is not a top-level object, or a required
 /// key in an unusable shape.
-fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
-    let text = std::fs::read_to_string(profile_path)
-        .map_err(|e| format!("cannot read {}: {e}", profile_path.display()))?;
-    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let root: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(json).map_err(|e| {
-            format!(
-                "{} is not a JSON object profile: {e}",
-                profile_path.display()
-            )
-        })?;
+fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
+    let lane = &STRATA_LANE;
+    let root = read_profile_json(profile_path)?;
+    let mapped = |key: &str| lane.mapped_row(key).to_string();
     let str = |key: &str| -> Option<&str> { root.get(key).and_then(serde_json::Value::as_str) };
     // The honesty channel: a MAPPED key the renderer's shape
     // cannot carry is reported like an unmapped one — never dropped without a
@@ -98,7 +245,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
     let mut notes: Vec<String> = Vec::new();
     let mut fields: Vec<(String, String)> = Vec::new();
     let mut serve_model_absent = false;
-    fields.push(("engine".to_string(), "strata".to_string()));
+    fields.push(("engine".to_string(), lane.engine.to_string()));
     match str("model_name") {
         Some(name) if name.trim().is_empty() => {
             return Err(format!(
@@ -106,7 +253,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                 profile_path.display()
             ));
         }
-        Some(name) => fields.push(("serve_model".to_string(), name.to_string())),
+        Some(name) => fields.push((mapped("model_name"), name.to_string())),
         None => {
             if root.contains_key("model_name") {
                 wrong_type.push("model_name");
@@ -121,7 +268,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
     // an empty knob line that only refuses at load.
     match str("exe") {
         Some(exe) if !exe.trim().is_empty() => {
-            fields.push(("strata_exe".to_string(), exe.to_string()));
+            fields.push((mapped("exe"), exe.to_string()));
         }
         Some(_) => {
             return Err(format!(
@@ -177,7 +324,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                     .copied()
                     .filter(|token| !(has_vision && *token == "--vision"))
                     .collect();
-                fields.push(("strata_args".to_string(), tokens.join(", ")));
+                fields.push((mapped("args"), tokens.join(", ")));
             }
         }
     }
@@ -189,7 +336,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                     profile_path.display()
                 ));
             }
-            Some(cwd) => fields.push(("strata_cwd".to_string(), cwd.to_string())),
+            Some(cwd) => fields.push((mapped("cwd"), cwd.to_string())),
             None => wrong_type.push("cwd"),
         }
     }
@@ -201,7 +348,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                     profile_path.display()
                 ));
             }
-            Some(tokenizer) => fields.push(("strata_tokenizer".to_string(), tokenizer.to_string())),
+            Some(tokenizer) => fields.push((mapped("tokenizer"), tokenizer.to_string())),
             None => wrong_type.push("tokenizer"),
         }
     }
@@ -217,7 +364,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                         profile_path.display()
                     ));
                 }
-                fields.push(("strata_lib_dirs".to_string(), entries.join(", ")));
+                fields.push((mapped("lib_dirs"), entries.join(", ")));
             }
         }
     }
@@ -235,20 +382,23 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                     .iter()
                     .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default()))
                     .collect();
-                fields.push(("strata_env".to_string(), tokens.join(" ")));
+                fields.push((mapped("env"), tokens.join(" ")));
             }
         }
     }
-    for (key, yaml) in [("gpu", "strata_gpu"), ("parallel", "strata_parallel")] {
+    for key in ["gpu", "parallel"] {
         if let Some(value) = root.get(key) {
             match value.as_u64() {
-                Some(number) => fields.push((yaml.to_string(), number.to_string())),
+                Some(number) => fields.push((mapped(key), number.to_string())),
                 None => wrong_type.push(key),
             }
         }
     }
-    if root.contains_key("gpus_asked") {
-        notes.push("gpus_asked (launcher-only; serve.server does not read it)".to_string());
+    let owned = harness_owned_present(lane, &root);
+    for &key in lane.launcher_only {
+        if root.contains_key(key) {
+            notes.push(launcher_only_note(key));
+        }
     }
     if let Some(vision) = vision_block {
         let mut tokens: Vec<String> = Vec::new();
@@ -304,7 +454,7 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                 notes.push(format!("vision.{key}"));
             }
         }
-        fields.push(("strata_vision".to_string(), tokens.join(" ")));
+        fields.push((mapped("vision"), tokens.join(" ")));
     }
     if let Some(value) = root.get("sampling") {
         match value.as_object() {
@@ -325,13 +475,13 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
                     }
                     tokens.push(format!("{key}={value}"));
                 }
-                fields.push(("strata_sampling".to_string(), tokens.join(" ")));
+                fields.push((mapped("sampling"), tokens.join(" ")));
             }
         }
     }
     if let Some(on) = root.get("uncensored") {
         match on.as_bool() {
-            Some(on) => fields.push(("strata_uncensored".to_string(), on.to_string())),
+            Some(on) => fields.push((mapped("uncensored"), on.to_string())),
             None => {
                 return Err(format!(
                     "{} `uncensored` must be a boolean",
@@ -340,26 +490,13 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
             }
         }
     }
-    let owned: Vec<&'static str> = HARNESS_OWNED_KEYS
-        .iter()
-        .copied()
-        .filter(|key| root.contains_key(*key))
-        .collect();
     let mut unmapped: Vec<String> = wrong_type
         .iter()
         .map(|key| format!("{key} (present, wrong type)"))
         .chain(notes)
         .collect();
-    unmapped.extend(
-        root.keys()
-            .filter(|key| {
-                !MAPPED_KEYS.contains(&key.as_str())
-                    && !owned.contains(&key.as_str())
-                    && !LAUNCHER_ONLY_KEYS.contains(&key.as_str())
-            })
-            .cloned(),
-    );
-    Ok(StrataImport {
+    add_unmapped_root_keys(lane, &root, &owned, &mut unmapped);
+    Ok(ImportReport {
         fields,
         dropped: owned,
         unmapped,
@@ -367,13 +504,10 @@ fn strata_import(profile_path: &Path) -> Result<StrataImport, String> {
     })
 }
 
-/// Renders the [`StrataImport`] as the stdout document: the guidance header,
-/// the field block (with the `serve_model` guidance line right after `engine`
-/// when the profile cannot carry one), then the honesty notes. The `--apply`
-/// path never calls this — its row carries bytes, not advice.
-fn render_yaml(profile_path: &Path, import: &StrataImport) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
+/// The strata lane's guidance header: the migration command, the row-rendered
+/// statement, and the copy-forward keys.
+fn strata_header(profile_path: &Path) -> String {
+    format!(
         "# strata template row rendered by `simpleharn import strata {}` (ruling 2026-11-02).\n\
          # The harness now RENDERS this profile from the row: the strata_* keys below are\n\
          # the whole engine config. Copy the scheduling keys (`category`, `vram_gb`,\n\
@@ -383,7 +517,16 @@ fn render_yaml(profile_path: &Path, import: &StrataImport) -> String {
          # `strata_python:`, copy that line too \u{2014} the interpreter is a row key, never a\n\
          # profile field.\n",
         profile_path.display()
-    ));
+    )
+}
+
+/// Renders the shared stdout document: the lane's guidance header, the field
+/// block (with the `serve_model` guidance line right after `engine` when the
+/// profile cannot carry one), then the honesty notes. The `--apply` path never
+/// calls this — its row carries bytes, not advice.
+fn render_yaml(header: &str, import: &ImportReport) -> String {
+    let mut out = String::new();
+    out.push_str(header);
     for (key, value) in &import.fields {
         out.push_str(&format!("{key}: {value}\n"));
         if key == "engine" && import.serve_model_absent {
@@ -421,7 +564,10 @@ fn render_yaml(profile_path: &Path, import: &StrataImport) -> String {
 ///
 /// Unreadable file, or JSON that is not a top-level object.
 pub fn strata_yaml(profile_path: &Path) -> Result<String, String> {
-    Ok(render_yaml(profile_path, &strata_import(profile_path)?))
+    Ok(render_yaml(
+        &strata_header(profile_path),
+        &strata_import(profile_path)?,
+    ))
 }
 
 /// What a successful [`apply_strata_row`] reports — counts, a truth flag and a
@@ -502,6 +648,17 @@ impl std::fmt::Display for ApplyOutcome {
 /// and only a fully validated document is ever committed.
 pub fn apply_strata_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
     let import = strata_import(profile_path)?;
+    apply_import(&STRATA_LANE, &import, row_path)
+}
+
+/// Shared row merge used by every lane: `lane` names the target engine, the
+/// preserved row keys and the stale-key rule; `import` carries the emitted
+/// fields and the absent-`serve_model` flag.
+fn apply_import(
+    lane: &ImportLane,
+    import: &ImportReport,
+    row_path: &Path,
+) -> Result<ApplyOutcome, String> {
     let target = row_path.display();
     // One writer at a time: the merge joins the write-back critical section so
     // it cannot race a harness flag edit against the same file.
@@ -528,15 +685,17 @@ pub fn apply_strata_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOut
         ));
     }
     match map.get("engine").map(String::as_str) {
-        Some("strata") => {}
+        Some(engine) if engine == lane.engine => {}
         Some(other) => {
             return Err(format!(
-                "target row {target} is not a strata row: its engine is `{other}`"
+                "target row {target} is not a {} row: its engine is `{other}`",
+                lane.engine
             ));
         }
         None => {
             return Err(format!(
-                "target row {target} carries no `engine:` key: not a strata row"
+                "target row {target} carries no `engine:` key: not a {} row",
+                lane.engine
             ));
         }
     }
@@ -549,7 +708,10 @@ pub fn apply_strata_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOut
     let mut removed = 0;
     for stale in map.keys() {
         let name = stale.as_str();
-        if name.starts_with("strata_") && name != "strata_python" && !emitted.contains(&name) {
+        if name.starts_with(lane.stale_prefix)
+            && !lane.preserve_keys.contains(&name)
+            && !emitted.contains(&name)
+        {
             text = writeback::set_key_in_text(&text, name, None).map_err(|e| {
                 format!("cannot delete stale `{name}` from target row {target}: {e}")
             })?;
@@ -577,6 +739,7 @@ pub fn apply_strata_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn temp_profile(tag: &str, body: &str) -> std::path::PathBuf {
         let path = crate::testutil::temp_dir("import").join(format!("{tag}.json"));
@@ -1251,5 +1414,388 @@ mod tests {
             summary.contains("merged 1 key"),
             "the singular count reads true: {summary}"
         );
+    }
+
+    const ENGINE_KNOBS_MANIFEST: &str = include_str!("../docs/reference/ENGINE_KNOBS.md");
+
+    fn manifest_section(manifest: &str, heading: &str) -> String {
+        let target = format!("## {heading}");
+        let start = manifest
+            .lines()
+            .position(|line| line.trim() == target)
+            .unwrap_or_else(|| panic!("ENGINE_KNOBS.md has no `{target}` section"));
+        let section: Vec<&str> = manifest
+            .lines()
+            .skip(start + 1)
+            .take_while(|line| !line.starts_with("## "))
+            .collect();
+        section.join("\n")
+    }
+
+    fn manifest_strata_typed(section: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut typed = BTreeMap::new();
+        for line in section.lines() {
+            if !line.starts_with('|') {
+                continue;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() < 4 {
+                continue;
+            }
+            let key_cell = cells[1];
+            if key_cell.is_empty() || key_cell == "Key/flag" || key_cell.starts_with('-') {
+                continue;
+            }
+            if cells[2].to_lowercase() != "typed" {
+                continue;
+            }
+            if key_cell.contains("other non-forced profile keys") {
+                continue;
+            }
+            let keys: Vec<String> = key_cell
+                .split(',')
+                .map(|key| key.trim().trim_matches('`').to_string())
+                .collect();
+            let row_token = cells[3]
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .find(|token| token.ends_with(':'))
+                .ok_or_else(|| format!("typed manifest row `{key_cell}` has no row key"))?;
+            let row_key = row_token.trim_end_matches(':');
+            if let Some(prefix) = row_key.strip_suffix('*') {
+                for key in keys {
+                    let row_key = format!("{prefix}{key}");
+                    typed.insert(key, row_key);
+                }
+            } else if let [key] = keys.as_slice() {
+                typed.insert(key.clone(), row_key.to_string());
+            } else {
+                return Err(format!(
+                    "typed manifest row `{key_cell}` names one row key for {} profile keys",
+                    keys.len()
+                ));
+            }
+        }
+        Ok(typed)
+    }
+
+    fn strata_mapper_drift(
+        entries: &[KnobMap],
+        manifest: &str,
+        policy_knobs: &[&str],
+    ) -> Vec<String> {
+        const DEFERRED: &[(&str, &str)] = &[
+            ("aliases", "strata_aliases"),
+            ("reasoning_budget_tokens", "strata_reasoning_budget"),
+        ];
+        let mut errors = Vec::new();
+        let section = manifest_section(manifest, "strata");
+        let fork_note = manifest_section(manifest, "Fork note");
+        let typed = match manifest_strata_typed(&section) {
+            Ok(typed) => typed,
+            Err(error) => return vec![error],
+        };
+        for &(profile_key, target) in DEFERRED {
+            if typed.get(profile_key).map(String::as_str) != Some(target) {
+                errors.push(format!(
+                    "manifest typed `{profile_key}` -> `{target}` is missing or renamed"
+                ));
+            }
+            if !policy_knobs.contains(&target) {
+                errors.push(format!(
+                    "policy knob `{target}` for deferred profile key `{profile_key}` is missing"
+                ));
+            }
+        }
+        for entry in entries {
+            if DEFERRED
+                .iter()
+                .any(|(profile_key, _)| *profile_key == entry.profile_key)
+            {
+                errors.push(format!(
+                    "deferred profile key `{}` has a mapper entry",
+                    entry.profile_key
+                ));
+            }
+            if entry.profile_key == "model_name" {
+                if entry.row_key != "serve_model" {
+                    errors.push(format!(
+                        "row identity mapping `model_name` targets `{}`, not `serve_model`",
+                        entry.row_key
+                    ));
+                }
+                continue;
+            }
+            if !policy_knobs.contains(&entry.row_key) {
+                errors.push(format!(
+                    "mapper target `{}` is not in the strata policy knob table",
+                    entry.row_key
+                ));
+            }
+            if let Some(target) = typed.get(entry.profile_key) {
+                if target.as_str() != entry.row_key {
+                    errors.push(format!(
+                        "manifest maps `{}` to `{target}`, mapper targets `{}`",
+                        entry.profile_key, entry.row_key
+                    ));
+                }
+            } else {
+                let expected = format!("strata_{}", entry.profile_key);
+                if entry.row_key != expected.as_str() {
+                    errors.push(format!(
+                        "mapper maps fork key `{}` to `{}`, manifest declares `{expected}`",
+                        entry.profile_key, entry.row_key
+                    ));
+                }
+                let declared = section.contains(&format!("`{}`", entry.profile_key))
+                    && section.contains(&format!("`{expected}`"))
+                    || fork_note.contains(&format!("`{}`", entry.profile_key))
+                        && fork_note.contains(&format!("`{expected}`"));
+                if !declared {
+                    errors.push(format!(
+                        "manifest does not declare fork knob `{}` -> `{expected}`",
+                        entry.profile_key
+                    ));
+                }
+            }
+        }
+        for (profile_key, target) in &typed {
+            if DEFERRED
+                .iter()
+                .any(|(deferred, _)| *deferred == profile_key.as_str())
+            {
+                continue;
+            }
+            if !entries.iter().any(|entry| {
+                entry.profile_key == profile_key.as_str() && entry.row_key == target.as_str()
+            }) {
+                errors.push(format!(
+                    "manifest typed `{profile_key}` -> `{target}` has no matching mapper entry"
+                ));
+            }
+        }
+        for &knob in policy_knobs {
+            if matches!(
+                knob,
+                "strata_config" | "strata_python" | "strata_profile_extra"
+            ) || DEFERRED.iter().any(|(_, target)| *target == knob)
+            {
+                continue;
+            }
+            if !entries.iter().any(|entry| entry.row_key == knob) {
+                errors.push(format!("policy knob `{knob}` has no mapper target"));
+            }
+        }
+        errors
+    }
+
+    /// The mapper table is parity-pinned to the policy knob table and the
+    /// checked-in manifest, the same way the knob gate reads them.
+    #[test]
+    fn the_strata_mapper_matches_the_policy_knobs_and_manifest() {
+        let policy = crate::engine::policy::engine_policy("strata").expect("strata policy row");
+        let errors = strata_mapper_drift(STRATA_LANE.mapped, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(errors.is_empty(), "mapper drift: {errors:#?}");
+    }
+
+    /// Falsifier: a changed mapper target, a dropped mapper entry, a removed
+    /// policy knob, a changed or removed manifest typed target, or a deferred
+    /// manifest/policy drift makes the parity check name the drift. The
+    /// injection mutates local slices and manifest strings only; the pinned
+    /// output captures stay green because the production lane is unchanged.
+    #[test]
+    fn an_injected_mapper_drift_fails_the_parity_check() {
+        let policy = crate::engine::policy::engine_policy("strata").expect("strata policy row");
+        let mut drifted = STRATA_LANE.mapped.to_vec();
+        drifted[0].row_key = "strata_drifted";
+        let errors = strata_mapper_drift(&drifted, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains("strata_drifted")),
+            "a changed mapper target must fail parity: {errors:#?}"
+        );
+        let mut drifted = STRATA_LANE.mapped.to_vec();
+        drifted.retain(|entry| entry.profile_key != "sampling");
+        let errors = strata_mapper_drift(&drifted, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains("sampling")),
+            "a dropped mapper entry must fail parity: {errors:#?}"
+        );
+        let without_exe: Vec<&str> = policy
+            .knobs
+            .iter()
+            .copied()
+            .filter(|knob| *knob != "strata_exe")
+            .collect();
+        let errors = strata_mapper_drift(STRATA_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_exe);
+        assert!(
+            errors.iter().any(|error| error.contains("strata_exe")),
+            "a policy knob missing from the table must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST.replace("`strata_sampling:`", "`strata_sampled:`");
+        let errors = strata_mapper_drift(STRATA_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "manifest maps `sampling` to `strata_sampled`, mapper targets `strata_sampling`"
+            )),
+            "a changed manifest target must fail parity: {errors:#?}"
+        );
+        let manifest =
+            ENGINE_KNOBS_MANIFEST.replace("| `sampling` | typed | `strata_sampling:` |\n", "");
+        let errors = strata_mapper_drift(STRATA_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains("`sampling`")),
+            "a removed manifest typed row must fail parity: {errors:#?}"
+        );
+        for (profile_key, target) in [
+            ("aliases", "strata_aliases"),
+            ("reasoning_budget_tokens", "strata_reasoning_budget"),
+        ] {
+            let manifest =
+                ENGINE_KNOBS_MANIFEST.replace(&format!("`{target}:`"), "`strata_renamed:`");
+            let errors = strata_mapper_drift(STRATA_LANE.mapped, &manifest, policy.knobs);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains(profile_key) && error.contains(target)),
+                "manifest drift on `{profile_key}` must fail parity: {errors:#?}"
+            );
+            let without_deferred: Vec<&str> = policy
+                .knobs
+                .iter()
+                .copied()
+                .filter(|knob| *knob != target)
+                .collect();
+            let errors =
+                strata_mapper_drift(STRATA_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_deferred);
+            assert!(
+                errors.iter().any(|error| error.contains(target)),
+                "policy drift on `{target}` must fail parity: {errors:#?}"
+            );
+            let mut drifted = STRATA_LANE.mapped.to_vec();
+            drifted.push(KnobMap {
+                profile_key,
+                row_key: target,
+            });
+            let errors = strata_mapper_drift(&drifted, ENGINE_KNOBS_MANIFEST, policy.knobs);
+            assert!(
+                errors.iter().any(|error| error.contains(profile_key)),
+                "a deferred mapper entry for `{profile_key}` must fail parity: {errors:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_only_notes_keep_the_strata_wording_and_a_uniform_fallback() {
+        assert_eq!(
+            launcher_only_note("gpus_asked"),
+            "gpus_asked (launcher-only; serve.server does not read it)"
+        );
+        assert_eq!(
+            launcher_only_note("setup_only"),
+            "setup_only (launcher-only; the serve path does not read it)"
+        );
+    }
+
+    const PINNED_EMIT_HEADER: &str = "# strata template row rendered by `simpleharn import strata {profile}` (ruling 2026-11-02).\n\
+         # The harness now RENDERS this profile from the row: the strata_* keys below are\n\
+         # the whole engine config. Copy the scheduling keys (`category`, `vram_gb`,\n\
+         # `cost`, `load_timeout`, `launch_only_with_at_least_vram_free`, `context`)\n\
+         # and `name`/`model` from the row you are replacing; `serve_model` rides the\n\
+         # `model_name` the profile already declares. If the old row carried\n\
+         # `strata_python:`, copy that line too \u{2014} the interpreter is a row key, never a\n\
+         # profile field.\n";
+
+    const PINNED_EMIT_BODY: &str = r#"engine: strata
+serve_model: qwen3.8-flash-next-iq3_s
+strata_exe: C:\Strata\engine\strata.exe
+strata_args: --pack, D:\Models\pack, --max-context, 262144
+strata_cwd: C:\Strata
+strata_tokenizer: D:\Models\pack\tokenizer
+strata_lib_dirs: C:\Strata\.venv\Lib\x
+strata_env: STRATA_KVA=0
+strata_gpu: 0
+strata_parallel: 1
+strata_vision: exe=C:\Strata\engine\strata-vision.exe mmproj=D:\Models\mmproj.gguf model=D:\Models\m.gguf gpu=true max_tokens=1024
+strata_sampling: temperature=1.0 top_k=20 top_p=0.95
+strata_uncensored: false
+# harness-owned, dropped (bind, port, key and log home are harness-forced): host, port, log
+# not mapped: gpus_asked (launcher-only; serve.server does not read it)
+"#;
+
+    const PINNED_APPLY_ROW_INPUT: &str = r#"# operator header note
+name: qwen3.8-flash-next-iq3_s
+model: D:/Models/pack/qwen3.gguf
+engine: strata # rendered from the row
+category: WORK
+vram_gb: 24.0
+cost: greedy
+load_timeout: 900
+launch_only_with_at_least_vram_free: 26.0
+context: 262144 # long ctx
+serve_model: old-name
+
+strata_python: C:/Strata/.venv/Scripts/python.exe
+strata_config: C:/Strata/manual.json
+strata_exe: C:/Strata/old/strata.exe
+strata_retired_knob: 7
+"#;
+
+    const PINNED_APPLIED_ROW: &str = r#"# operator header note
+name: qwen3.8-flash-next-iq3_s
+model: D:/Models/pack/qwen3.gguf
+engine: strata # rendered from the row
+category: WORK
+vram_gb: 24.0
+cost: greedy
+load_timeout: 900
+launch_only_with_at_least_vram_free: 26.0
+context: 262144 # long ctx
+serve_model: qwen3.8-flash-next-iq3_s
+
+strata_python: C:/Strata/.venv/Scripts/python.exe
+strata_exe: C:\Strata\engine\strata.exe
+strata_args: --pack, D:\Models\pack, --max-context, 262144
+strata_cwd: C:\Strata
+strata_tokenizer: D:\Models\pack\tokenizer
+strata_lib_dirs: C:\Strata\.venv\Lib\x
+strata_env: STRATA_KVA=0
+strata_gpu: 0
+strata_parallel: 1
+strata_vision: exe=C:\Strata\engine\strata-vision.exe mmproj=D:\Models\mmproj.gguf model=D:\Models\m.gguf gpu=true max_tokens=1024
+strata_sampling: temperature=1.0 top_k=20 top_p=0.95
+strata_uncensored: false
+"#;
+
+    #[test]
+    fn the_strata_emit_keeps_the_pinned_byte_capture() {
+        let dir = crate::testutil::temp_dir("import-emit-pinned");
+        let profile = write_fixture(&dir, "profile.json", FULL_PROFILE);
+        let mut expected = PINNED_EMIT_HEADER.replace("{profile}", &profile.display().to_string());
+        expected.push_str(PINNED_EMIT_BODY);
+        let yaml = strata_yaml(&profile).expect("imports");
+        assert_eq!(
+            yaml, expected,
+            "the strata emit bytes drifted from the pinned capture"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_strata_apply_keeps_the_pinned_byte_capture() {
+        let dir = crate::testutil::temp_dir("import-apply-pinned");
+        let profile = write_fixture(&dir, "profile.json", FULL_PROFILE);
+        let row = write_fixture(&dir, "row.yaml", PINNED_APPLY_ROW_INPUT);
+        let outcome = apply_strata_row(&profile, &row).expect("applies");
+        assert_eq!(outcome.to_string(), "merged 12 keys, deleted 2 stale keys");
+        assert!(!outcome.unchanged);
+        assert_eq!(outcome.changed, 12);
+        assert_eq!(outcome.removed, 2);
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            PINNED_APPLIED_ROW,
+            "the strata apply bytes drifted from the pinned capture"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
