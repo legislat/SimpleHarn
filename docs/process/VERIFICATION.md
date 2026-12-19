@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer, release-operator]
 source_of_truth_for: [gate, evidence]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-18
 review_trigger: behavior-change, release
 ---
 
@@ -45,17 +45,23 @@ node scripts/check-release-sums.test.mjs
   names `release` when its `last_reviewed` date predates the latest release tag.
   A tree with no tags skips the rule.
 
-`scripts/gate.ps1` is the executable form of this list. The script is authoritative and
-this list describes it. A gate change needs an operator-approved change to this file
-first, then the same change in the script.
+`scripts/gate.sh` (Linux primary) and `scripts/gate.ps1` (Windows) are the executable
+forms of this list and its tiers. Both scripts implement the documented commands in
+order and the tiers below. The scripts are authoritative and this list describes them.
+A gate change needs an operator-approved edit to this file first, then the same change
+in both scripts.
 
 Tiers (operator ruling 2026-12-08): a commit inside a task carries the fast tier —
 `cargo check --all-targets --features tray`, `cargo fmt --check`, the webui DOM
-command, and the node checkers. The full cardless gate runs at every batch tip and at
-the release commit; the tested commit of a batch is its tip, and one dated full-gate
-record at the tip covers the batch. A red fast tier stops the line; recovery after red
-follows `docs/process/REVIEW.md` in full. CI runs the full gate on every push and pull
-request; CI is not a tier and does not change.
+command, and every node checker in the documented order. The full cardless gate runs
+at every batch tip and at the release commit; the tested commit of a batch is its tip,
+and one dated full-gate record at the tip covers the batch. The fast tier switch is
+`--fast` (alias `-Fast`) on `scripts/gate.sh` and `-Fast` on `scripts/gate.ps1`. An
+unknown argument refuses the run. A red fast tier stops the line; recovery after red
+follows `docs/process/REVIEW.md` in full. CI runs the full gate in the Windows
+gate job on pushes to `main` and on every pull request. The Linux CI job runs
+its own check, test, lint, and format steps. CI is not a tier and does not
+change.
 
 ## The card gate
 

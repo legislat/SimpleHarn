@@ -1,5 +1,7 @@
-# Cardless gate: the executable form of the command list in
-# docs/process/VERIFICATION.md. PowerShell 5.1 compatible.
+# Cardless gate: the executable form of the command list and tiers in
+# docs/process/VERIFICATION.md. PowerShell 5.1 compatible. The Linux twin is
+# scripts/gate.sh (Linux primary), which implements the same commands and
+# tier switches (--fast or -Fast there, -Fast here).
 #
 # The gate never starts an engine, never loads a model, never binds a port,
 # and never calls a live harness. It runs the commands in order, stops on
@@ -10,6 +12,18 @@
 # tray module and every tray pin exactly as the release binary carries them.
 
 $ErrorActionPreference = 'Continue'
+
+# No param block: parse raw $args so only the exact -Fast spelling is accepted.
+$fast = $false
+foreach ($arg in $args) {
+  if ($arg -ceq '-Fast') {
+    $fast = $true
+    continue
+  }
+  Write-Output ("FAIL gate.ps1 :: unknown argument: " + $arg)
+  Write-Output 'GATE FAIL (cardless): unknown argument, no command ran.'
+  exit 1
+}
 
 $gate = @(
   @{ Name = 'cargo check --all-targets --features tray'; Exe = 'cargo'; CmdArgs = @('check', '--all-targets', '--features', 'tray') },
@@ -41,9 +55,17 @@ function Show-Counts([string]$name, [string[]]$output) {
   }
 }
 
+if ($fast) {
+  # Fast tier: cargo check, cargo fmt --check, webui DOM, and every node checker.
+  $indices = @(0, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+} else {
+  $indices = 0..11
+}
+
 $overallPass = $true
 
-foreach ($step in $gate) {
+foreach ($index in $indices) {
+  $step = $gate[$index]
   if (-not (Get-Command $step.Exe -CommandType Application -ErrorAction SilentlyContinue)) {
     Write-Output ("FAIL " + $step.Name + " :: executable not found: " + $step.Exe)
     $overallPass = $false
