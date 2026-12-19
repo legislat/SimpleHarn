@@ -691,6 +691,16 @@ xolotl_gpu: 0
 xolotl_reasoning_budget: 32768
 ```
 
+The import lane `simpleharn import xolotl <profile.json>` maps a manual
+profile to the `xolotl_*` row keys. The command accepts a UTF-8 profile with a
+byte-order mark. A `vision` block without `gpu` imports as `gpu=false`. A
+`--vision` token in `args` beside the vision block is refused by name. Unknown
+profile keys and nested `vision.*` keys are reported as not mapped.
+`--apply <row.yaml>` requires an `xolotl` target row, preserves
+`xolotl_python`, `xolotl_launcher`, and `xolotl_profile_extra` byte-verbatim,
+and deletes stale `xolotl_*` keys. The profile's non-forced fork extras stay
+reported as `# not mapped` and are never merged into `xolotl_profile_extra`.
+
 A Xolotl engine starts only when you load it; booting the harness starts
 nothing.
 

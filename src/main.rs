@@ -155,12 +155,19 @@ struct ImportVerb {
 }
 
 /// The CLI import verbs the binary answers. One row is one engine lane behind
-/// `run_cli`; at present the strata lane is the only implemented verb.
-const IMPORT_VERBS: &[ImportVerb] = &[ImportVerb {
-    name: "strata",
-    emit: simpleharn::import::strata_yaml,
-    apply: simpleharn::import::apply_strata_row,
-}];
+/// `run_cli`; at present the strata and xolotl lanes are implemented verbs.
+const IMPORT_VERBS: &[ImportVerb] = &[
+    ImportVerb {
+        name: "strata",
+        emit: simpleharn::import::strata_yaml,
+        apply: simpleharn::import::apply_strata_row,
+    },
+    ImportVerb {
+        name: "xolotl",
+        emit: simpleharn::import::xolotl_yaml,
+        apply: simpleharn::import::apply_xolotl_row,
+    },
+];
 
 /// The command-line verbs the binary answers instead of booting. Each row in
 /// `IMPORT_VERBS` names one engine lane behind `import`: the yaml lands on
@@ -177,7 +184,7 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
-            "usage: simpleharn import strata <profile.json> [--apply <row.yaml>] \
+            "usage: simpleharn import <strata|xolotl> <profile.json> [--apply <row.yaml>] \
              (prints the row yaml and writes nothing, or merges the block into the row)"
         );
     };
@@ -237,11 +244,10 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     observability::init();
-    // `simpleharn import strata <profile.json>`:
-    // the one-shot migration tool — read a manual strata profile,
-    // print the row yaml, delete nothing. It is a command, not a serve: no
-    // guard, no config, no listener, and the only sanctioned reader of a
-    // `C:\Strata` profile.
+    // `simpleharn import <strata|xolotl> <profile.json>`:
+    // the one-shot migration tool — read a manual engine profile, print the
+    // row yaml, delete nothing. It is a command, not a serve: no guard, no
+    // config, no listener, and the only sanctioned reader of a manual profile.
     if let Some(code) = run_cli(words) {
         return code;
     }
@@ -1360,6 +1366,34 @@ mod tests {
             vec!["import".to_string()],
             vec!["import".to_string(), "strata".to_string()],
             vec!["import".to_string(), "ninfer".to_string(), profile.clone()],
+            vec!["import".to_string(), "llama".to_string(), profile.clone()],
+            vec![
+                "import".to_string(),
+                "xolotl".to_string(),
+                profile.clone(),
+                "tail".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "xolotl".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "xolotl".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+                "row.yaml".to_string(),
+                "extra".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "xolotl".to_string(),
+                profile.clone(),
+                "--merge".to_string(),
+                "row.yaml".to_string(),
+            ],
             vec![
                 "import".to_string(),
                 "strata".to_string(),
@@ -1394,6 +1428,33 @@ mod tests {
                 "a malformed import line must refuse, never boot: {words:?}"
             );
         }
+        let malformed_profile = dir.join("malformed.json");
+        std::fs::write(
+            &malformed_profile,
+            r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": 7}"#,
+        )
+        .expect("malformed profile");
+        assert_eq!(
+            run_cli(
+                ["import", "xolotl", &malformed_profile.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "a malformed xolotl profile must refuse"
+        );
+        let missing_model = dir.join("missing-model.json");
+        std::fs::write(&missing_model, r#"{"exe": "C:\\Xolotl\\x.exe"}"#)
+            .expect("missing model profile");
+        assert_eq!(
+            run_cli(
+                ["import", "xolotl", &missing_model.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "a xolotl profile without model_name must refuse"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1457,6 +1518,85 @@ mod tests {
         assert!(
             !text.contains("strata_config"),
             "the pointer line survived: {text}"
+        );
+        assert!(
+            !std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .any(|e| e.file_name().to_string_lossy().ends_with(".sh.tmp")),
+            "the CLI write leaves no temp"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The xolotl CLI path (cardless): emit-only prints and touches nothing;
+    /// `--apply` merges into an xolotl row, preserves the row-only interpreter
+    /// and launcher lines, and deletes the stale prefix keys.
+    #[test]
+    fn run_cli_xolotl_apply_merges_and_preserves_row_only_keys() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-xolotl-apply");
+        let profile = dir.join("profile.json");
+        std::fs::write(
+            &profile,
+            r#"{"exe": "C:\\Xolotl\\ds41_generate.exe",
+                "model_name": "deepseek-v4.1-flash-xolotl", "gpu": 0, "parallel": 4}"#,
+        )
+        .expect("profile");
+        let row = dir.join("row.yaml");
+        let body = "# keep me\nname: deepseek-v4.1-flash-xolotl\nengine: xolotl\n\
+                    vram_gb: 67.0\n\
+                    xolotl_python: C:/Xolotl/.venv/Scripts/python.exe\n\
+                    xolotl_launcher: C:/Xolotl/tools/v41/serve/serve_ds41.py\n\
+                    xolotl_config: C:/old.json\n";
+        let row_bytes = body.as_bytes().to_vec();
+        std::fs::write(&row, body).expect("row");
+        assert_eq!(
+            run_cli(
+                ["import", "xolotl", &profile.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "emit-only touched the row"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "xolotl",
+                    &profile.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# keep me\n"), "header lost: {text}");
+        assert!(
+            text.contains("vram_gb: 67.0"),
+            "scheduling key lost: {text}"
+        );
+        assert!(
+            text.contains("xolotl_python: C:/Xolotl/.venv/Scripts/python.exe")
+                && text.contains("xolotl_launcher: C:/Xolotl/tools/v41/serve/serve_ds41.py"),
+            "row-only lines lost: {text}"
+        );
+        assert!(
+            text.contains("serve_model: deepseek-v4.1-flash-xolotl")
+                && text.contains(r"xolotl_exe: C:\Xolotl\ds41_generate.exe")
+                && text.contains("xolotl_parallel: 4"),
+            "the block did not merge: {text}"
+        );
+        assert!(
+            !text.contains("xolotl_config"),
+            "stale key survived: {text}"
         );
         assert!(
             !std::fs::read_dir(&dir)

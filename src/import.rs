@@ -1,27 +1,33 @@
 //! The shared engine-config import skeleton (`simpleharn import strata
-//! <profile.json>`; `--apply`): read a manual profile through the shared reader,
-//! map it to one structured field list, emit the row yaml the harness renders
-//! from, and — only under `--apply <row.yaml>` — merge that block into the live
-//! row. The strata lane is the skeleton's first and only lane; it is the only
-//! sanctioned reader of a `C:\Strata` profile — the serve path never opens one.
+//! <profile.json>` and `simpleharn import xolotl <profile.json>`; `--apply`):
+//! read a manual profile through the shared reader, map it to one structured
+//! field list, emit the row yaml the harness renders from, and — only under
+//! `--apply <row.yaml>` — merge that block into the live row. Each lane is the
+//! only sanctioned reader of its engine-side profile — the serve path never
+//! opens one.
 //!
-//! The output is honest about what a strata profile cannot carry: the
-//! scheduling keys (`category`, `vram_gb`, `cost`, `load_timeout`,
-//! `launch_only_with_at_least_vram_free`) live only in the row, so the emit
-//! says to merge them from the row being replaced and `--apply` preserves them
-//! in place. The strata template header deliberately keeps its historical
-//! `context` copy-forward line byte-identical even though `context` is
-//! llama-only and inert on strata rows; no other lane emits it. Harness-forced
-//! fields found in the profile (`host`, `port`, key, the `log` home) are
-//! reported as dropped, never obeyed; keys the renderer has no knob for are
-//! listed as not mapped — nothing is ever silently discarded.
+//! The output is honest about what a profile cannot carry: the scheduling keys
+//! (`category`, `vram_gb`, `cost`, `load_timeout`,
+//! `launch_only_with_at_least_vram_free`) live only in the row, so the emit says
+//! to merge them from the row being replaced and `--apply` preserves them in
+//! place. The strata template header deliberately keeps its historical `context`
+//! copy-forward line byte-identical even though `context` is llama-only and inert
+//! on strata rows; no other lane emits it. The xolotl header carries the row-only
+//! `xolotl_python` and `xolotl_launcher` copy-forward lines and the
+//! `xolotl_profile_extra` passthrough copy-forward line instead. Harness-forced
+//! fields found in a profile (`host`, `port`, key, the `log` home) are reported
+//! as dropped, never obeyed; keys the renderer has no knob for are listed as not
+//! mapped — nothing is ever silently discarded. The xolotl lane's vision block
+//! maps the shim's fork key set, emits an explicit `gpu=false` when the key is
+//! absent, and refuses a duplicate `--vision` token in `args` beside the block
+//! instead of stripping it.
 //!
 //! The mapper has exactly one source of row names: the lane mapping table.
-//! `strata_import` reads the profile into a structured field list through the
+//! `import_profile` reads the profile into a structured field list through the
 //! shared reader and mapper skeleton; `render_yaml` turns that list into the
-//! stdout document (with its guidance comments) and `apply_import` turns it
-//! into the row merge (without them). Neither command boots a listener, reads
-//! the live config, or touches the legacy v3.3 config.
+//! stdout document (with its guidance comments) and `apply_import` turns it into
+//! the row merge (without them). Neither command boots a listener, reads the
+//! live config, or touches the legacy v3.3 config.
 
 use crate::model::scan::parse_flat_yaml;
 use crate::model::writeback;
@@ -37,9 +43,34 @@ struct KnobMap {
     row_key: &'static str,
 }
 
+/// How one nested `vision` key is shaped in the profile and rendered as a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisionFieldKind {
+    /// Required path string; absent or non-string refuses by name.
+    RequiredString,
+    /// Optional string; a non-string value is reported wrong type.
+    String,
+    /// Optional unsigned integer; a non-integer value is reported wrong type.
+    Unsigned,
+    /// Optional boolean; a non-boolean value is reported wrong type.
+    Bool,
+    /// The GPU switch: non-boolean refuses, absent emits explicit false.
+    Gpu,
+}
+
+/// One nested `vision` key with its shape and emission position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VisionField {
+    /// The nested profile key and emitted `k=v` token name.
+    key: &'static str,
+    /// The shape the token renderer expects for this key.
+    kind: VisionFieldKind,
+}
+
 /// The per-lane cells the shared import skeleton reads: the target engine, the
-/// profile-to-row mapping table, the harness-owned and launcher-only lists, and
-/// the merge's preserve-list and stale-key prefix.
+/// profile-to-row mapping table, the harness-owned and launcher-only lists, the
+/// row-only keys, the model-name requirement, the vision switch rule, and the
+/// nested vision key set.
 struct ImportLane {
     /// The row `engine:` id this lane imports for.
     engine: &'static str,
@@ -54,6 +85,14 @@ struct ImportLane {
     preserve_keys: &'static [&'static str],
     /// Row-key prefix `--apply` deletes when the import no longer emits it.
     stale_prefix: &'static str,
+    /// Whether a missing or non-string `model_name` refuses instead of reporting
+    /// wrong type or leaving the row's own `serve_model` in place.
+    require_model_name: bool,
+    /// Whether a `--vision` token beside a renderable vision block refuses
+    /// instead of being stripped from the imported args line.
+    refuse_vision_conflict: bool,
+    /// The closed nested `vision` key set, in emitted token order.
+    vision: &'static [VisionField],
 }
 
 impl ImportLane {
@@ -75,6 +114,105 @@ impl ImportLane {
             .row_key
     }
 }
+
+/// The strata vision key set: the required path trio, the GPU switch, and the
+/// three optional unsigned counts the server contract carries.
+const STRATA_VISION: &[VisionField] = &[
+    VisionField {
+        key: "exe",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "mmproj",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "model",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "gpu",
+        kind: VisionFieldKind::Gpu,
+    },
+    VisionField {
+        key: "max_tokens",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "min_tokens",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "threads",
+        kind: VisionFieldKind::Unsigned,
+    },
+];
+
+/// The xolotl vision key set: the shim fork's full contract — the required path
+/// trio, the optional path and encoder-setting strings, the boolean switches,
+/// the unsigned counts, and the off-by-default GPU switch last.
+const XOLOTL_VISION: &[VisionField] = &[
+    VisionField {
+        key: "exe",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "python",
+        kind: VisionFieldKind::String,
+    },
+    VisionField {
+        key: "mmproj",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "model",
+        kind: VisionFieldKind::RequiredString,
+    },
+    VisionField {
+        key: "reference_dir",
+        kind: VisionFieldKind::String,
+    },
+    VisionField {
+        key: "weights",
+        kind: VisionFieldKind::String,
+    },
+    VisionField {
+        key: "dtype",
+        kind: VisionFieldKind::String,
+    },
+    VisionField {
+        key: "device",
+        kind: VisionFieldKind::String,
+    },
+    VisionField {
+        key: "offload",
+        kind: VisionFieldKind::Bool,
+    },
+    VisionField {
+        key: "tf32",
+        kind: VisionFieldKind::Bool,
+    },
+    VisionField {
+        key: "warmup_tokens",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "threads",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "max_tokens",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "min_tokens",
+        kind: VisionFieldKind::Unsigned,
+    },
+    VisionField {
+        key: "gpu",
+        kind: VisionFieldKind::Gpu,
+    },
+];
 
 /// The strata lane: the profile keys the harness forces or mints itself are
 /// dropped into a comment naming the replacement mechanism, and the mapping
@@ -143,6 +281,79 @@ const STRATA_LANE: ImportLane = ImportLane {
     launcher_only: &["gpus_asked"],
     preserve_keys: &["strata_python"],
     stale_prefix: "strata_",
+    require_model_name: false,
+    refuse_vision_conflict: false,
+    vision: STRATA_VISION,
+};
+
+/// The xolotl lane: the strata dialect minus `uncensored`, plus the shim fork's
+/// vision key set and the adapter's `--vision` conflict rule. The interpreter
+/// and shim launcher are row-only keys and `xolotl_profile_extra` is the row
+/// passthrough; all are preserved byte-verbatim by `--apply` (the profile's fork
+/// extras are reported not mapped, never auto-merged).
+const XOLOTL_LANE: ImportLane = ImportLane {
+    engine: "xolotl",
+    mapped: &[
+        KnobMap {
+            profile_key: "exe",
+            row_key: "xolotl_exe",
+        },
+        KnobMap {
+            profile_key: "args",
+            row_key: "xolotl_args",
+        },
+        KnobMap {
+            profile_key: "cwd",
+            row_key: "xolotl_cwd",
+        },
+        KnobMap {
+            profile_key: "tokenizer",
+            row_key: "xolotl_tokenizer",
+        },
+        KnobMap {
+            profile_key: "lib_dirs",
+            row_key: "xolotl_lib_dirs",
+        },
+        KnobMap {
+            profile_key: "env",
+            row_key: "xolotl_env",
+        },
+        KnobMap {
+            profile_key: "gpu",
+            row_key: "xolotl_gpu",
+        },
+        KnobMap {
+            profile_key: "parallel",
+            row_key: "xolotl_parallel",
+        },
+        KnobMap {
+            profile_key: "vision",
+            row_key: "xolotl_vision",
+        },
+        KnobMap {
+            profile_key: "sampling",
+            row_key: "xolotl_sampling",
+        },
+        KnobMap {
+            profile_key: "aliases",
+            row_key: "xolotl_aliases",
+        },
+        KnobMap {
+            profile_key: "reasoning_budget_tokens",
+            row_key: "xolotl_reasoning_budget",
+        },
+        KnobMap {
+            profile_key: "model_name",
+            row_key: "serve_model",
+        },
+    ],
+    harness_owned: &["host", "port", "key", "api_key", "log"],
+    launcher_only: &[],
+    preserve_keys: &["xolotl_python", "xolotl_launcher", "xolotl_profile_extra"],
+    stale_prefix: "xolotl_",
+    require_model_name: true,
+    refuse_vision_conflict: true,
+    vision: XOLOTL_VISION,
 };
 
 /// One profile read into the shared skeleton's structured field list: the row
@@ -228,11 +439,25 @@ fn launcher_only_note(key: &str) -> String {
     }
 }
 
-/// Reads one strata profile into the [`ImportReport`] field list — the one
-/// writer of the profile→row mapping, shared by both command paths.
+/// The first `args` token whose option name is a prefix of `--vision` — the
+/// same spelling the adapter refuses beside a vision block, including the
+/// `--vision=off` eq form. `None` when no such token is present.
+fn vision_arg_conflict_token(args: &[&str]) -> Option<String> {
+    args.iter()
+        .flat_map(|entry| entry.split_whitespace())
+        .find(|token| {
+            let name = token.split_once('=').map_or(*token, |(name, _)| name);
+            "--vision".starts_with(name)
+        })
+        .map(str::to_string)
+}
+
+/// Reads one profile into the [`ImportReport`] field list through `lane` — the
+/// one writer of the profile→row mapping, shared by both command paths.
 ///
 /// # Arguments
 ///
+/// * `lane` - the lane whose mapping, drops, and vision key set govern the read.
 /// * `profile_path` - the manual profile JSON to read.
 ///
 /// # Errors
@@ -240,8 +465,7 @@ fn launcher_only_note(key: &str) -> String {
 /// The refusal sentence naming what made the file unusable as an import
 /// source: unreadable file, JSON that is not a top-level object, or a required
 /// key in an unusable shape.
-fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
-    let lane = &STRATA_LANE;
+fn import_profile(lane: &ImportLane, profile_path: &Path) -> Result<ImportReport, String> {
     let root = read_profile_json(profile_path)?;
     let mapped = |key: &str| lane.mapped_row(key).to_string();
     let str = |key: &str| -> Option<&str> { root.get(key).and_then(serde_json::Value::as_str) };
@@ -264,7 +488,18 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
         Some(name) => fields.push((mapped("model_name"), name.to_string())),
         None => {
             if root.contains_key("model_name") {
+                if lane.require_model_name {
+                    return Err(format!(
+                        "{} declares a `model_name` that is not a string: nothing to render",
+                        profile_path.display()
+                    ));
+                }
                 wrong_type.push("model_name");
+            } else if lane.require_model_name {
+                return Err(format!(
+                    "{} declares no `model_name`: nothing to render",
+                    profile_path.display()
+                ));
             } else {
                 serve_model_absent = true;
             }
@@ -323,15 +558,28 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
                         profile_path.display()
                     ));
                 }
+                let has_vision = vision_block.is_some();
+                if has_vision && lane.refuse_vision_conflict {
+                    if let Some(banned) = vision_arg_conflict_token(&spelled) {
+                        return Err(format!(
+                            "{} `args` carries `{banned}` beside the `vision` block: \
+                             `xolotl_vision` already appends `--vision`; drop the token from `args`",
+                            profile_path.display()
+                        ));
+                    }
+                }
                 // The canonical row spells vision ONCE, in the block: the
                 // renderer re-appends the switch, so a block that WILL render
                 // owns the token; a block that cannot leaves it in the data.
-                let has_vision = vision_block.is_some();
-                let tokens: Vec<&str> = spelled
-                    .iter()
-                    .copied()
-                    .filter(|token| !(has_vision && *token == "--vision"))
-                    .collect();
+                let tokens: Vec<&str> = if has_vision && !lane.refuse_vision_conflict {
+                    spelled
+                        .iter()
+                        .copied()
+                        .filter(|token| *token != "--vision")
+                        .collect()
+                } else {
+                    spelled
+                };
                 fields.push((mapped("args"), tokens.join(", ")));
             }
         }
@@ -410,55 +658,68 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
     }
     if let Some(vision) = vision_block {
         let mut tokens: Vec<String> = Vec::new();
-        for key in ["exe", "mmproj", "model"] {
-            match vision.get(key).and_then(serde_json::Value::as_str) {
-                Some(value) => tokens.push(format!("{key}={value}")),
-                None => {
-                    return Err(format!(
-                        "{} vision block lacks `{key}`",
-                        profile_path.display()
-                    ))
+        for field in lane.vision {
+            match field.kind {
+                VisionFieldKind::RequiredString => {
+                    match vision.get(field.key).and_then(serde_json::Value::as_str) {
+                        Some(value) => tokens.push(format!("{}={value}", field.key)),
+                        None => {
+                            return Err(format!(
+                                "{} vision block lacks `{}`",
+                                profile_path.display(),
+                                field.key
+                            ))
+                        }
+                    }
                 }
-            }
-        }
-        match vision.get("gpu") {
-            Some(serde_json::Value::Bool(on)) => tokens.push(format!("gpu={on}")),
-            Some(_) => {
-                return Err(format!(
-                    "{} vision `gpu` must be a boolean",
-                    profile_path.display()
-                ))
-            }
-            // server.py:1939 reads an ABSENT gpu as falsy, while the renderer's
-            // token-absent default is true — an omitted key imported silently
-            // would flip the encoder CPU→GPU. The faithful
-            // token for an absent key is the explicit false the engine ran.
-            None => tokens.push("gpu=false".to_string()),
-        }
-        // The three numeric keys of the server's vision contract (ruling):
-        // a present value the token shape cannot carry is
-        // reported, never dropped (the same rule as the root keys).
-        for key in ["max_tokens", "min_tokens", "threads"] {
-            match vision.get(key) {
-                None => {}
-                Some(value) => match value.as_u64() {
-                    Some(n) => tokens.push(format!("{key}={n}")),
-                    None => notes.push(format!("vision.{key} (present, wrong type)")),
+                VisionFieldKind::String => {
+                    if let Some(value) = vision.get(field.key) {
+                        match value.as_str() {
+                            Some(text) => tokens.push(format!("{}={text}", field.key)),
+                            None => {
+                                notes.push(format!("vision.{} (present, wrong type)", field.key))
+                            }
+                        }
+                    }
+                }
+                VisionFieldKind::Unsigned => {
+                    if let Some(value) = vision.get(field.key) {
+                        match value.as_u64() {
+                            Some(n) => tokens.push(format!("{}={n}", field.key)),
+                            None => {
+                                notes.push(format!("vision.{} (present, wrong type)", field.key))
+                            }
+                        }
+                    }
+                }
+                VisionFieldKind::Bool => {
+                    if let Some(value) = vision.get(field.key) {
+                        match value.as_bool() {
+                            Some(on) => tokens.push(format!("{}={on}", field.key)),
+                            None => {
+                                notes.push(format!("vision.{} (present, wrong type)", field.key))
+                            }
+                        }
+                    }
+                }
+                VisionFieldKind::Gpu => match vision.get(field.key) {
+                    Some(serde_json::Value::Bool(on)) => tokens.push(format!("gpu={on}")),
+                    Some(_) => {
+                        return Err(format!(
+                            "{} vision `gpu` must be a boolean",
+                            profile_path.display()
+                        ))
+                    }
+                    // The engine reads an absent gpu as falsy, while the
+                    // renderer's token-absent default is true — an omitted key
+                    // imported silently would flip the encoder CPU→GPU. The
+                    // faithful token for an absent key is the explicit false.
+                    None => tokens.push("gpu=false".to_string()),
                 },
             }
         }
         for key in vision.keys() {
-            if ![
-                "exe",
-                "mmproj",
-                "model",
-                "gpu",
-                "max_tokens",
-                "min_tokens",
-                "threads",
-            ]
-            .contains(&key.as_str())
-            {
+            if !lane.vision.iter().any(|field| field.key == key.as_str()) {
                 notes.push(format!("vision.{key}"));
             }
         }
@@ -487,14 +748,16 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
             }
         }
     }
-    if let Some(on) = root.get("uncensored") {
-        match on.as_bool() {
-            Some(on) => fields.push((mapped("uncensored"), on.to_string())),
-            None => {
-                return Err(format!(
-                    "{} `uncensored` must be a boolean",
-                    profile_path.display()
-                ))
+    if lane.is_mapped("uncensored") {
+        if let Some(on) = root.get("uncensored") {
+            match on.as_bool() {
+                Some(on) => fields.push((mapped("uncensored"), on.to_string())),
+                None => {
+                    return Err(format!(
+                        "{} `uncensored` must be a boolean",
+                        profile_path.display()
+                    ))
+                }
             }
         }
     }
@@ -540,8 +803,26 @@ fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
     })
 }
 
+/// Reads one strata profile through the shared lane reader.
+///
+/// # Errors
+///
+/// The lane refusal sentence; see [`import_profile`].
+fn strata_import(profile_path: &Path) -> Result<ImportReport, String> {
+    import_profile(&STRATA_LANE, profile_path)
+}
+
+/// Reads one xolotl profile through the shared lane reader.
+///
+/// # Errors
+///
+/// The lane refusal sentence; see [`import_profile`].
+fn xolotl_import(profile_path: &Path) -> Result<ImportReport, String> {
+    import_profile(&XOLOTL_LANE, profile_path)
+}
+
 /// The strata lane's guidance header: the migration command, the row-rendered
-/// statement, and the copy-forward keys.
+/// statement, and the copy-forward keys. This byte sequence is pinned.
 fn strata_header(profile_path: &Path) -> String {
     format!(
         "# strata template row rendered by `simpleharn import strata {}` (ruling 2026-11-02).\n\
@@ -552,6 +833,27 @@ fn strata_header(profile_path: &Path) -> String {
          # `model_name` the profile already declares. If the old row carried\n\
          # `strata_python:`, copy that line too \u{2014} the interpreter is a row key, never a\n\
          # profile field.\n",
+        profile_path.display()
+    )
+}
+
+/// The xolotl lane's guidance header: the migration command, the row-rendered
+/// statement, and the row-only interpreter, launcher, and passthrough lines.
+/// Unlike the strata header, it carries no llama-only `context` line.
+fn xolotl_header(profile_path: &Path) -> String {
+    format!(
+        "# xolotl template row rendered by `simpleharn import xolotl {}`.\n\
+         # The harness now RENDERS this profile from the row: the xolotl_* keys below are\n\
+         # the whole engine config. Copy the scheduling keys (`category`, `vram_gb`,\n\
+         # `cost`, `load_timeout`, `min_turn`, `launch_only_with_at_least_vram_free`)\n\
+         # and `name`/`model` from the row you are replacing; `serve_model` rides the\n\
+         # `model_name` the profile already declares. If the old row carried\n\
+         # `xolotl_python:` or `xolotl_launcher:`, copy those lines too \u{2014} the\n\
+         # interpreter and the shim launcher are row keys, never profile fields. If the\n\
+         # old row carried `xolotl_profile_extra:`, copy that line too \u{2014} it is the\n\
+         # row passthrough for the profile's non-forced fork keys (which are reported as\n\
+         # not mapped); `--apply` preserves the line and the harness does not auto-merge\n\
+         # the profile's extras into it.\n",
         profile_path.display()
     )
 }
@@ -606,10 +908,35 @@ pub fn strata_yaml(profile_path: &Path) -> Result<String, String> {
     ))
 }
 
-/// What a successful [`apply_strata_row`] reports — counts, a truth flag and a
-/// guidance note, never values: the row may hold paths the operator keeps
-/// private, and the summary must be loggable beside the profile's dropped key
-/// material.
+/// Renders the row yaml for one xolotl profile file (emit-only: stdout bytes,
+/// nothing written anywhere).
+///
+/// # Arguments
+///
+/// * `profile_path` - the manual profile JSON to read (a UTF-8 BOM is accepted,
+///   the shape the shim tolerates).
+///
+/// # Returns
+///
+/// The yaml text (with its guidance comments), or the refusal sentence naming
+/// what made the file unusable as an import source.
+///
+/// # Errors
+///
+/// Unreadable file, JSON that is not a top-level object, a missing or unusable
+/// required key, a malformed vision block, or a `--vision` token in `args`
+/// beside the vision block.
+pub fn xolotl_yaml(profile_path: &Path) -> Result<String, String> {
+    Ok(render_yaml(
+        &xolotl_header(profile_path),
+        &xolotl_import(profile_path)?,
+    ))
+}
+
+/// What a successful [`apply_strata_row`] / [`apply_xolotl_row`] reports —
+/// counts, a truth flag and a guidance note, never values: the row may hold
+/// paths the operator keeps private, and the summary must be loggable beside
+/// the profile's dropped key material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyOutcome {
     /// How many key lines the merge actually changed (appended or rewritten).
@@ -617,12 +944,12 @@ pub struct ApplyOutcome {
     /// counted: the write-back keeps such a line byte-verbatim, and a partial
     /// re-apply must not be reported as a full rewrite.
     pub changed: usize,
-    /// How many stale `strata_*` keys (including `strata_config`) the merge
-    /// deleted.
+    /// How many stale lane-prefixed row keys (including a legacy `*_config`
+    /// line) the merge deleted.
     pub removed: usize,
     /// True when the profile declares no `model_name`, so the row's own
     /// `serve_model` was kept: surfaced as a summary note, never silently
-    /// skipped.
+    /// skipped. Only the strata lane can surface this flag.
     pub serve_model_absent: bool,
     /// True when the row already carried the block byte-for-byte: the commit
     /// short-circuited and nothing reached the disk.
@@ -685,6 +1012,43 @@ impl std::fmt::Display for ApplyOutcome {
 pub fn apply_strata_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
     let import = strata_import(profile_path)?;
     apply_import(&STRATA_LANE, &import, row_path)
+}
+
+/// Merges the emitted xolotl template block into the live row file
+/// (`simpleharn import xolotl <profile.json> --apply <row.yaml>`).
+///
+/// The merge contract:
+///
+/// - preserved byte-verbatim or in place: `name`, `model`, `category`,
+///   `vram_gb`, `cost`, `load_timeout`, `min_turn`,
+///   `launch_only_with_at_least_vram_free`, `xolotl_python`, `xolotl_launcher`,
+///   `xolotl_profile_extra`, and every other unrelated line — comments, blank
+///   lines, inline notes and key order included. `xolotl_profile_extra` is the
+///   row passthrough JSON: the profile's non-forced fork extras are reported as
+///   not mapped and are never auto-merged into it;
+/// - replaced or added: `engine`, `serve_model` and every emitted `xolotl_*`
+///   key, each rewritten in place when the row already carries it, appended in
+///   field order when it does not;
+/// - deleted: every stale `xolotl_*` key the import no longer emits outside the
+///   preserve-list (a legacy `xolotl_config` line included; gone only when the
+///   whole merge validated — a refused merge deletes nothing);
+/// - refused, with a named reason and no partial write: missing or unreadable
+///   target, a target the scan reader would not publish (junk or duplicate
+///   key), an empty target, a target that is not an xolotl row, and a value no
+///   single yaml line could round-trip. No guessing.
+///
+/// The write goes through the write-back module's machine under its gate: one
+/// temp + rename publish, revalidated after write, the original bytes restored
+/// and forensically copied if the revalidation fails.
+///
+/// # Errors
+///
+/// The refusal sentence naming what refused the merge. On every refusal the
+/// target's bytes are exactly what they were — the edits are computed in memory
+/// and only a fully validated document is ever committed.
+pub fn apply_xolotl_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
+    let import = xolotl_import(profile_path)?;
+    apply_import(&XOLOTL_LANE, &import, row_path)
 }
 
 /// Shared row merge used by every lane: `lane` names the target engine, the
@@ -1955,5 +2319,1147 @@ strata_uncensored: false
             "the strata apply bytes drifted from the pinned capture"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const XOLOTL_FULL_PROFILE: &str = r#"{
+        "_comment": "Scrubbed Windows xolotl profile fixture",
+        "exe": "C:\\Xolotl\\build-win\\ds41_generate.exe",
+        "args": ["-m", "D:\\Models\\dsv41\\V41-GSQ.gguf", "--backend", "cuda",
+                 "--experts", "gpu", "--ctx", "262144", "--kv-q8"],
+        "env": {"GGML_NO_BACKTRACE": "1", "STRATA_PRESTAGE_GIB": "1.5"},
+        "lib_dirs": ["C:\\Xolotl\\libs\\cuda"],
+        "cwd": "C:\\Xolotl",
+        "tokenizer": "D:\\Models\\dsv41\\tokenizer",
+        "model_name": "deepseek-v4.1-flash-xolotl",
+        "log": "D:\\Models\\xolotl.log",
+        "port": 8150,
+        "host": "127.0.0.1",
+        "key": "scrub-key-value",
+        "api_key": "scrub-api-key-value",
+        "gpu": 0,
+        "parallel": 4,
+        "sampling": {"temperature": 1, "top_p": 0.95},
+        "reasoning_budget_tokens": 32768,
+        "aliases": ["deepseek-v4.1-flash-xolotl-exact"],
+        "uncensored": false,
+        "gpus_asked": true,
+        "vision": {
+            "exe": "C:\\Xolotl\\build-win\\ds41_vision.exe",
+            "python": "C:\\Xolotl\\.venv\\Scripts\\python.exe",
+            "mmproj": "D:\\Models\\dsv41\\mmproj.gguf",
+            "model": "D:\\Models\\dsv41\\vision.gguf",
+            "reference_dir": "D:\\Models\\dsv41\\ref",
+            "weights": "D:\\Models\\dsv41\\vision-weights.safetensors",
+            "dtype": "bf16",
+            "device": "cpu",
+            "offload": false,
+            "tf32": false,
+            "warmup_tokens": 1024,
+            "threads": 8,
+            "max_tokens": 300,
+            "min_tokens": 1
+        }
+    }"#;
+
+    fn xolotl_refusal(tag: &str, body: &str) -> String {
+        let profile = temp_profile(tag, body);
+        let error = xolotl_yaml(&profile).expect_err("the xolotl import must refuse");
+        let _ = std::fs::remove_file(profile);
+        error
+    }
+
+    #[test]
+    fn the_xolotl_profile_maps_typed_row_keys_drops_harness_fields_and_reports_unmapped() {
+        let dir = crate::testutil::temp_dir("import-xolotl-representative");
+        let profile = write_fixture(&dir, "profile.json", XOLOTL_FULL_PROFILE);
+        let yaml = xolotl_yaml(&profile).expect("imports");
+        assert!(
+            yaml.starts_with("# xolotl template row rendered by `simpleharn import xolotl "),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("`xolotl_python:` or `xolotl_launcher:`"),
+            "the xolotl header must carry the row-only copy-forward lines: {yaml}"
+        );
+        assert!(
+            yaml.contains("`xolotl_profile_extra:`") && yaml.contains("does not auto-merge"),
+            "the xolotl header must carry the passthrough copy-forward line: {yaml}"
+        );
+        assert!(
+            yaml.contains("`min_turn`"),
+            "the xolotl header scheduling copy-forward list must name min_turn: {yaml}"
+        );
+        assert!(
+            !yaml.contains("context"),
+            "the xolotl header must not copy the llama-only context line: {yaml}"
+        );
+        for expected in [
+            "engine: xolotl",
+            "serve_model: deepseek-v4.1-flash-xolotl",
+            r"xolotl_exe: C:\Xolotl\build-win\ds41_generate.exe",
+            r"xolotl_args: -m, D:\Models\dsv41\V41-GSQ.gguf, --backend, cuda, --experts, gpu, --ctx, 262144, --kv-q8",
+            r"xolotl_cwd: C:\Xolotl",
+            r"xolotl_tokenizer: D:\Models\dsv41\tokenizer",
+            r"xolotl_lib_dirs: C:\Xolotl\libs\cuda",
+            "xolotl_env: GGML_NO_BACKTRACE=1 STRATA_PRESTAGE_GIB=1.5",
+            "xolotl_gpu: 0",
+            "xolotl_parallel: 4",
+            r"xolotl_vision: exe=C:\Xolotl\build-win\ds41_vision.exe python=C:\Xolotl\.venv\Scripts\python.exe mmproj=D:\Models\dsv41\mmproj.gguf model=D:\Models\dsv41\vision.gguf reference_dir=D:\Models\dsv41\ref weights=D:\Models\dsv41\vision-weights.safetensors dtype=bf16 device=cpu offload=false tf32=false warmup_tokens=1024 threads=8 max_tokens=300 min_tokens=1 gpu=false",
+            "xolotl_sampling: temperature=1 top_p=0.95",
+            "xolotl_aliases: deepseek-v4.1-flash-xolotl-exact",
+            "xolotl_reasoning_budget: 32768",
+        ] {
+            assert!(
+                yaml.contains(&format!("{expected}\n")),
+                "typed output line missing `{expected}`: {yaml}"
+            );
+        }
+        assert!(
+            yaml.contains(
+                "# harness-owned, dropped (bind, port, key and log home are harness-forced): host, port, key, api_key, log"
+            ),
+            "every harness-owned key is reported dropped by name: {yaml}"
+        );
+        assert!(
+            yaml.contains("# not mapped: _comment, gpus_asked, uncensored"),
+            "unmapped keys are reported honestly: {yaml}"
+        );
+        for absent in [
+            "xolotl_gpus_asked",
+            "xolotl_uncensored",
+            "8150",
+            "127.0.0.1",
+            "xolotl.log",
+            "scrub-key-value",
+            "scrub-api-key-value",
+            "--vision",
+        ] {
+            assert!(
+                !yaml.contains(absent),
+                "`{absent}` must never be emitted or leaked: {yaml}"
+            );
+        }
+        assert!(
+            yaml.lines()
+                .all(|line| !line.starts_with("xolotl_profile_extra:")),
+            "the header guidance must not invent an xolotl_profile_extra row field: {yaml}"
+        );
+        assert!(
+            dir_entries(&dir).eq(&["profile.json".to_string()]),
+            "emit-only writes nothing next to the profile"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xolotl_missing_or_malformed_profile_and_required_keys_refuse_by_name() {
+        for (tag, body, needle) in [
+            ("xolotl-empty-profile", "", "is not a JSON object profile"),
+            (
+                "xolotl-truncated",
+                r#"{"exe": "C:\\Xolotl\\x.exe"#,
+                "is not a JSON object profile",
+            ),
+            ("xolotl-array", "[]", "is not a JSON object profile"),
+            ("xolotl-scalar", "5", "is not a JSON object profile"),
+            (
+                "xolotl-no-exe",
+                r#"{"model_name": "m"}"#,
+                "declares no `exe`: nothing to render",
+            ),
+            (
+                "xolotl-exe-type",
+                r#"{"exe": 5, "model_name": "m"}"#,
+                "declares an `exe` that is not a string",
+            ),
+            (
+                "xolotl-exe-empty",
+                r#"{"exe": " ", "model_name": "m"}"#,
+                "declares an empty `exe`: nothing to render",
+            ),
+            (
+                "xolotl-no-model",
+                r#"{"exe": "C:\\Xolotl\\x.exe"}"#,
+                "declares no `model_name`: nothing to render",
+            ),
+            (
+                "xolotl-model-type",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": 7}"#,
+                "declares a `model_name` that is not a string",
+            ),
+            (
+                "xolotl-model-empty",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": " "}"#,
+                "declares an empty `model_name`: fix the profile before importing",
+            ),
+        ] {
+            let error = xolotl_refusal(tag, body);
+            assert!(error.contains(needle), "{tag}: {error}");
+        }
+        let dir = crate::testutil::temp_dir("import-xolotl-missing-profile");
+        let missing = dir.join("absent.json");
+        let error = xolotl_yaml(&missing).expect_err("a missing profile must refuse");
+        assert!(
+            error.contains("cannot read") && error.contains("absent.json"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xolotl_malformed_values_refuse_under_their_own_names() {
+        for (tag, body, needle) in [
+            (
+                "xolotl-args-non-string",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "args": ["--pack", 7]}"#,
+                "`args` holds a token that is not a string",
+            ),
+            (
+                "xolotl-args-empty-token",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "args": ["--pack", " " ]}"#,
+                "carries an empty `args` token",
+            ),
+            (
+                "xolotl-lib-dirs-non-string",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "lib_dirs": ["C:\\\\ok", 7]}"#,
+                "`lib_dirs` holds a non-string entry",
+            ),
+            (
+                "xolotl-env-non-string",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "env": {"STRATA_KVA": 7}}"#,
+                "`env` holds a non-string value",
+            ),
+            (
+                "xolotl-sampling-non-number",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "sampling": {"temperature": "warm"}}"#,
+                "`sampling` value for `temperature` is neither number nor bool",
+            ),
+            (
+                "xolotl-aliases-non-string",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "aliases": ["good", 7]}"#,
+                "`aliases` holds a non-string entry",
+            ),
+            (
+                "xolotl-aliases-empty",
+                r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "aliases": [" "]}"#,
+                "carries an empty `aliases` entry",
+            ),
+        ] {
+            let error = xolotl_refusal(tag, body);
+            assert!(error.contains(needle), "{tag}: {error}");
+        }
+    }
+
+    #[test]
+    fn xolotl_mapped_values_of_the_wrong_shape_are_reported_not_dropped() {
+        let profile = temp_profile(
+            "xolotl-wrong-type",
+            r#"{
+                "exe": "C:\\Xolotl\\x.exe",
+                "model_name": "m",
+                "cwd": 5,
+                "tokenizer": 5,
+                "lib_dirs": "C:\\x",
+                "env": "STRATA_KVA=0",
+                "gpu": "0",
+                "parallel": "4",
+                "sampling": 5,
+                "aliases": 5,
+                "reasoning_budget_tokens": "32768",
+                "vision": true
+            }"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("wrong optional shapes are reported");
+        for key in [
+            "cwd",
+            "tokenizer",
+            "lib_dirs",
+            "env",
+            "gpu",
+            "parallel",
+            "sampling",
+            "aliases",
+            "reasoning_budget_tokens",
+            "vision",
+        ] {
+            assert!(
+                yaml.contains(&format!("{key} (present, wrong type)")),
+                "{key} must be reported, not dropped: {yaml}"
+            );
+        }
+        for absent in [
+            "xolotl_cwd:",
+            "xolotl_tokenizer:",
+            "xolotl_lib_dirs:",
+            "xolotl_env:",
+            "xolotl_gpu:",
+            "xolotl_parallel:",
+            "xolotl_sampling:",
+            "xolotl_aliases:",
+            "xolotl_reasoning_budget:",
+            "xolotl_vision:",
+        ] {
+            assert!(
+                !yaml.contains(absent),
+                "a wrong-shape key never becomes a half-knob `{absent}`: {yaml}"
+            );
+        }
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_vision_maps_the_fork_key_set_and_reports_unknown_nested_keys() {
+        let profile = temp_profile(
+            "xolotl-vision-fork",
+            r#"{
+                "exe": "C:\\Xolotl\\x.exe",
+                "model_name": "m",
+                "vision": {
+                    "exe": "C:\\Xolotl\\v.exe",
+                    "python": "C:\\Xolotl\\.venv\\python.exe",
+                    "mmproj": "D:\\Models\\mm.gguf",
+                    "model": "D:\\Models\\vision.gguf",
+                    "reference_dir": "D:\\Models\\ref",
+                    "weights": "D:\\Models\\weights.safetensors",
+                    "dtype": "bf16",
+                    "device": "cuda",
+                    "offload": true,
+                    "tf32": false,
+                    "warmup_tokens": 4096,
+                    "threads": 8,
+                    "max_tokens": 1024,
+                    "min_tokens": 1,
+                    "gpu": true,
+                    "quality": 2
+                }
+            }"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("imports");
+        assert!(
+            yaml.contains(
+                r"xolotl_vision: exe=C:\Xolotl\v.exe python=C:\Xolotl\.venv\python.exe mmproj=D:\Models\mm.gguf model=D:\Models\vision.gguf reference_dir=D:\Models\ref weights=D:\Models\weights.safetensors dtype=bf16 device=cuda offload=true tf32=false warmup_tokens=4096 threads=8 max_tokens=1024 min_tokens=1 gpu=true"
+            ),
+            "the full fork vision key set must map: {yaml}"
+        );
+        assert!(
+            yaml.contains("# not mapped: vision.quality"),
+            "an unknown nested vision key is reported: {yaml}"
+        );
+        assert!(
+            !yaml.contains("--vision"),
+            "the xolotl_vision row owns the switch; the emit spells no args token: {yaml}"
+        );
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_vision_reports_malformed_optional_values_by_name() {
+        let profile = temp_profile(
+            "xolotl-vision-malformed-optional",
+            r#"{
+                "exe": "C:\\Xolotl\\x.exe",
+                "model_name": "m",
+                "vision": {
+                    "exe": "C:\\Xolotl\\v.exe",
+                    "mmproj": "M",
+                    "model": "D",
+                    "python": 7,
+                    "reference_dir": 5,
+                    "weights": true,
+                    "dtype": 5,
+                    "device": false,
+                    "offload": "yes",
+                    "tf32": 1,
+                    "warmup_tokens": "1024",
+                    "threads": "8",
+                    "max_tokens": -1,
+                    "min_tokens": 1.5,
+                    "gpu": false
+                }
+            }"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("malformed optional keys are reported");
+        assert!(
+            yaml.contains(r"xolotl_vision: exe=C:\Xolotl\v.exe mmproj=M model=D gpu=false"),
+            "only the valid trio and gpu token render: {yaml}"
+        );
+        for key in [
+            "python",
+            "reference_dir",
+            "weights",
+            "dtype",
+            "device",
+            "offload",
+            "tf32",
+            "warmup_tokens",
+            "threads",
+            "max_tokens",
+            "min_tokens",
+        ] {
+            assert!(
+                yaml.contains(&format!("vision.{key} (present, wrong type)")),
+                "malformed `vision.{key}` must be reported by name: {yaml}"
+            );
+        }
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_vision_without_gpu_imports_the_explicit_false_the_shim_ran() {
+        let profile = temp_profile(
+            "xolotl-vision-nogpu",
+            r#"{
+                "exe": "C:\\Xolotl\\x.exe",
+                "model_name": "m",
+                "vision": {"exe": "C:\\Xolotl\\v.exe", "mmproj": "M", "model": "D"}
+            }"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("imports");
+        assert!(
+            yaml.contains(r"xolotl_vision: exe=C:\Xolotl\v.exe mmproj=M model=D gpu=false"),
+            "an absent gpu must import as the explicit false: {yaml}"
+        );
+        assert!(
+            !yaml.contains("vision."),
+            "the contract-carrying block must leave nothing not mapped: {yaml}"
+        );
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_vision_refuses_a_missing_trio_and_a_non_boolean_gpu() {
+        for (tag, vision, needle) in [
+            (
+                "xolotl-vision-no-exe",
+                r#"{"mmproj": "M", "model": "D", "gpu": true}"#,
+                "vision block lacks `exe`",
+            ),
+            (
+                "xolotl-vision-no-mmproj",
+                r#"{"exe": "C:\\Xolotl\\v.exe", "model": "D", "gpu": true}"#,
+                "vision block lacks `mmproj`",
+            ),
+            (
+                "xolotl-vision-no-model",
+                r#"{"exe": "C:\\Xolotl\\v.exe", "mmproj": "M", "gpu": true}"#,
+                "vision block lacks `model`",
+            ),
+            (
+                "xolotl-vision-exe-type",
+                r#"{"exe": 7, "mmproj": "M", "model": "D", "gpu": true}"#,
+                "vision block lacks `exe`",
+            ),
+            ("xolotl-vision-empty", "{}", "vision block lacks `exe`"),
+            (
+                "xolotl-vision-gpu-string",
+                r#"{"exe": "C:\\Xolotl\\v.exe", "mmproj": "M", "model": "D", "gpu": "true"}"#,
+                "vision `gpu` must be a boolean",
+            ),
+            (
+                "xolotl-vision-gpu-number",
+                r#"{"exe": "C:\\Xolotl\\v.exe", "mmproj": "M", "model": "D", "gpu": 1}"#,
+                "vision `gpu` must be a boolean",
+            ),
+        ] {
+            let body =
+                format!(r#"{{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "vision": {vision}}}"#);
+            let error = xolotl_refusal(tag, &body);
+            assert!(error.contains(needle), "{tag}: {error}");
+        }
+    }
+
+    #[test]
+    fn xolotl_non_object_vision_keeps_the_switch_in_args() {
+        let profile = temp_profile(
+            "xolotl-vision-scalar",
+            r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m",
+                "args": ["--pack", "P", "--vision"], "vision": true}"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("imports");
+        assert!(
+            yaml.contains("xolotl_args: --pack, P, --vision"),
+            "no block can carry the switch, so the args keep it: {yaml}"
+        );
+        assert!(
+            yaml.contains("vision (present, wrong type)") && !yaml.contains("xolotl_vision:"),
+            "the scalar vision is reported without becoming a block: {yaml}"
+        );
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_vision_conflicts_with_a_duplicate_switch_and_no_block_keeps_it() {
+        let profile = temp_profile(
+            "xolotl-no-block-vision-token",
+            r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m",
+                "args": ["--pack", "P", "--vision"]}"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("no block, so the token stays in args");
+        assert!(
+            yaml.contains("xolotl_args: --pack, P, --vision"),
+            "without a block the --vision token stays in xolotl_args: {yaml}"
+        );
+        assert!(
+            !yaml.contains("xolotl_vision:") && !yaml.contains("# not mapped: args"),
+            "nothing invents a vision block: {yaml}"
+        );
+        let _ = std::fs::remove_file(profile);
+        for (tag, token) in [
+            ("xolotl-conflict-vision", "--vision"),
+            ("xolotl-conflict-vision-off", "--vision=off"),
+            ("xolotl-conflict-prefix", "--vis"),
+            ("xolotl-conflict-group", "--pack --vision"),
+        ] {
+            let body = format!(
+                r#"{{"exe": "C:\\Xolotl\\x.exe", "model_name": "m",
+                     "args": ["{token}"],
+                     "vision": {{"exe": "C:\\Xolotl\\v.exe", "mmproj": "M", "model": "D"}}}}"#
+            );
+            let error = xolotl_refusal(tag, &body);
+            assert!(
+                error.contains("`xolotl_vision` already appends `--vision`")
+                    && error.contains("drop the token from `args`")
+                    && error.contains("--vision"),
+                "{tag}: a duplicate switch beside the block must refuse by name: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn xolotl_import_accepts_a_utf8_bom_profile() {
+        let body = "\u{feff}{\"exe\": \"C:\\\\Xolotl\\\\x.exe\", \"model_name\": \"m\", \
+                    \"vision\": {\"exe\": \"C:\\\\Xolotl\\\\v.exe\", \"mmproj\": \"D:\\\\Models\\\\m.gguf\", \
+                    \"model\": \"D:\\\\Models\\\\v.gguf\"}}";
+        let profile = temp_profile("xolotl-bom", body);
+        let yaml = xolotl_yaml(&profile).expect("a UTF-8 BOM profile is accepted");
+        assert!(
+            yaml.contains(r"xolotl_exe: C:\Xolotl\x.exe")
+                && yaml.contains("xolotl_vision: exe=C:\\Xolotl\\v.exe mmproj=D:\\Models\\m.gguf model=D:\\Models\\v.gguf gpu=false"),
+            "a BOM profile maps the same as a plain profile: {yaml}"
+        );
+        let _ = std::fs::remove_file(profile);
+    }
+
+    #[test]
+    fn xolotl_import_never_carries_key_material_into_the_row_or_the_summary() {
+        let dir = crate::testutil::temp_dir("import-xolotl-secret");
+        let profile = write_fixture(
+            &dir,
+            "profile.json",
+            r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m", "key": "sk-secret-value",
+                "api_key": "sk-api-secret", "host": "0.0.0.0", "port": 8003,
+                "log": "D:\\Models\\secret.log"}"#,
+        );
+        let row = write_fixture(&dir, "row.yaml", "name: m\nengine: xolotl\n");
+        let yaml = xolotl_yaml(&profile).expect("imports");
+        assert!(
+            yaml.contains("harness-owned, dropped")
+                && yaml.contains("host, port, key, api_key, log"),
+            "every forced key is reported dropped by name: {yaml}"
+        );
+        let outcome = apply_xolotl_row(&profile, &row).expect("applies");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        for (where_, haystack) in [
+            ("stdout yaml", yaml.as_str()),
+            ("merged row", text.as_str()),
+            ("summary", outcome.to_string().as_str()),
+        ] {
+            for secret in [
+                "sk-secret-value",
+                "sk-api-secret",
+                "secret.log",
+                "0.0.0.0",
+                "8003",
+            ] {
+                assert!(
+                    !haystack.contains(secret),
+                    "`{secret}` leaked into {where_}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xolotl_apply_merges_and_preserves_row_only_keys_and_operator_bytes() {
+        let dir = crate::testutil::temp_dir("import-xolotl-apply");
+        let profile = write_fixture(&dir, "profile.json", XOLOTL_FULL_PROFILE);
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# operator header note\n\
+             name: deepseek-v4.1-flash-xolotl\n\
+             model: D:/Models/dsv41/V41-GSQ.gguf\n\
+             engine: xolotl # rendered from the row\n\
+             category: WORK\n\
+             vram_gb: 67.0\n\
+             cost: greedy\n\
+             load_timeout: 900\n\
+             launch_only_with_at_least_vram_free: 67\n\
+             min_turn: 900\n\
+             context: 262144 # llama-only inert\n\
+             serve_model: old-name\n\
+             \n\
+             xolotl_python: C:/Xolotl/.venv/Scripts/python.exe\n\
+             xolotl_launcher: C:/Xolotl/tools/v41/serve/serve_ds41.py\n\
+             xolotl_profile_extra: {\"thinking\": false, \"conversation_cache\": true}\n\
+             xolotl_config: C:/Xolotl/manual.json\n\
+             xolotl_exe: C:/Xolotl/old/ds41_generate.exe\n\
+             xolotl_retired_knob: 7\n",
+        );
+        let outcome = apply_xolotl_row(&profile, &row).expect("applies");
+        assert!(!outcome.unchanged);
+        assert_eq!(outcome.changed, 13, "{outcome:?}");
+        assert_eq!(outcome.removed, 2, "{outcome:?}");
+        assert!(!outcome.serve_model_absent, "{outcome:?}");
+        assert_eq!(outcome.to_string(), "merged 13 keys, deleted 2 stale keys");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# operator header note\n"), "{text}");
+        assert!(
+            text.contains("engine: xolotl # rendered from the row"),
+            "an identical-value key keeps its inline note byte-verbatim: {text}"
+        );
+        for kept in [
+            "name: deepseek-v4.1-flash-xolotl",
+            "model: D:/Models/dsv41/V41-GSQ.gguf",
+            "category: WORK",
+            "vram_gb: 67.0",
+            "cost: greedy",
+            "load_timeout: 900",
+            "min_turn: 900",
+            "launch_only_with_at_least_vram_free: 67",
+            "context: 262144 # llama-only inert",
+            "xolotl_python: C:/Xolotl/.venv/Scripts/python.exe",
+            "xolotl_launcher: C:/Xolotl/tools/v41/serve/serve_ds41.py",
+            "xolotl_profile_extra: {\"thinking\": false, \"conversation_cache\": true}",
+        ] {
+            assert!(text.contains(kept), "preserved line lost `{kept}`: {text}");
+        }
+        assert_eq!(text.matches("xolotl_python:").count(), 1, "{text}");
+        assert_eq!(text.matches("xolotl_launcher:").count(), 1, "{text}");
+        assert_eq!(text.matches("xolotl_profile_extra:").count(), 1, "{text}");
+        assert_eq!(text.matches("min_turn:").count(), 1, "{text}");
+        assert!(
+            text.contains(
+                "xolotl_profile_extra: {\"thinking\": false, \"conversation_cache\": true}\n"
+            ),
+            "the profile passthrough line must survive byte-verbatim: {text}"
+        );
+        assert!(
+            text.contains("min_turn: 900\n"),
+            "the row min_turn guard must survive apply: {text}"
+        );
+        assert!(
+            text.contains("\n\nxolotl_python: C:/Xolotl/.venv/Scripts/python.exe"),
+            "the operator's blank line survived the deletions: {text:?}"
+        );
+        for gone in [
+            "old-name",
+            "C:/Xolotl/old/ds41_generate.exe",
+            "xolotl_config",
+            "xolotl_retired_knob",
+            "8150",
+            "127.0.0.1",
+            "xolotl.log",
+            "scrub-key-value",
+            "scrub-api-key-value",
+            "host:",
+            "port:",
+        ] {
+            assert!(!text.contains(gone), "`{gone}` must not survive: {text}");
+        }
+        for added in [
+            r"xolotl_exe: C:\Xolotl\build-win\ds41_generate.exe",
+            r"xolotl_args: -m, D:\Models\dsv41\V41-GSQ.gguf, --backend, cuda, --experts, gpu, --ctx, 262144, --kv-q8",
+            r"xolotl_cwd: C:\Xolotl",
+            r"xolotl_tokenizer: D:\Models\dsv41\tokenizer",
+            r"xolotl_lib_dirs: C:\Xolotl\libs\cuda",
+            "xolotl_env: GGML_NO_BACKTRACE=1 STRATA_PRESTAGE_GIB=1.5",
+            "xolotl_gpu: 0",
+            "xolotl_parallel: 4",
+            r"xolotl_vision: exe=C:\Xolotl\build-win\ds41_vision.exe",
+            "xolotl_sampling: temperature=1 top_p=0.95",
+            "xolotl_aliases: deepseek-v4.1-flash-xolotl-exact",
+            "xolotl_reasoning_budget: 32768",
+        ] {
+            assert!(
+                text.contains(added),
+                "emitted key not merged `{added}`: {text}"
+            );
+        }
+        let tail: Vec<usize> = [
+            "xolotl_args:",
+            "xolotl_cwd:",
+            "xolotl_vision:",
+            "xolotl_sampling:",
+            "xolotl_aliases:",
+            "xolotl_reasoning_budget:",
+        ]
+        .iter()
+        .map(|key| text.find(key).expect("appended key present"))
+        .collect();
+        assert!(
+            tail.windows(2).all(|pair| pair[0] < pair[1]),
+            "appended keys ride the field order: {text}"
+        );
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "the merged row must rescan clean: {problems:?}"
+        );
+        assert_eq!(map.get("xolotl_parallel").map(String::as_str), Some("4"));
+        assert_eq!(
+            map.get("xolotl_python").map(String::as_str),
+            Some("C:/Xolotl/.venv/Scripts/python.exe")
+        );
+        assert_eq!(
+            map.get("xolotl_launcher").map(String::as_str),
+            Some("C:/Xolotl/tools/v41/serve/serve_ds41.py")
+        );
+        assert_eq!(map.get("context").map(String::as_str), Some("262144"));
+        assert_eq!(map.get("min_turn").map(String::as_str), Some("900"));
+        assert_eq!(
+            map.get("xolotl_profile_extra").map(String::as_str),
+            Some(r#"{"thinking": false, "conversation_cache": true}"#)
+        );
+        let again = apply_xolotl_row(&profile, &row).expect("re-apply");
+        assert!(again.unchanged, "the second apply must report a no-op");
+        assert_eq!(again.changed, 0, "{again:?}");
+        assert_eq!(again.removed, 0, "{again:?}");
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "the re-apply churned the row"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "clean applies leave no temp and no .bak"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xolotl_apply_refuses_other_targets_and_keeps_their_bytes() {
+        let dir = crate::testutil::temp_dir("import-xolotl-apply-refuse");
+        let profile = write_fixture(&dir, "profile.json", XOLOTL_FULL_PROFILE);
+        for (name, body, needle) in [
+            (
+                "dup.yaml",
+                "name: q\nengine: xolotl\ncontext: 1\ncontext: 2\n",
+                "duplicate key `context`",
+            ),
+            (
+                "junk.yaml",
+                "name: q\nthis is not a row line\nengine: xolotl\n",
+                "not a `key: value`",
+            ),
+            (
+                "strata.yaml",
+                "name: q\nengine: strata\n",
+                "not a xolotl row: its engine is `strata`",
+            ),
+            (
+                "llama.yaml",
+                "name: q\nengine: llama\n",
+                "not a xolotl row: its engine is `llama`",
+            ),
+            (
+                "no-engine.yaml",
+                "name: q\ncategory: WORK\n",
+                "carries no `engine:` key",
+            ),
+            ("empty.yaml", "# only a comment, no keys\n", "holds no keys"),
+        ] {
+            let row = write_fixture(&dir, name, body);
+            let error = apply_xolotl_row(&profile, &row).expect_err("this target must refuse");
+            assert!(error.contains(needle), "{name}: {error}");
+            assert!(
+                error.contains(name),
+                "the reason must name the target: {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("read back"),
+                body,
+                "{name} bytes changed"
+            );
+        }
+        let missing = dir.join("never-written.yaml");
+        let error = apply_xolotl_row(&profile, &missing).expect_err("a missing target must refuse");
+        assert!(error.contains("does not exist"), "{error}");
+        assert!(error.contains("never-written.yaml"), "{error}");
+        let wedged = dir.join("wedged.yaml");
+        std::fs::create_dir(&wedged).expect("dir as row");
+        let error =
+            apply_xolotl_row(&profile, &wedged).expect_err("an unreadable target must refuse");
+        assert!(error.contains("cannot read target row"), "{error}");
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "a refusal creates no temp and no incident copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xolotl_apply_refuses_a_profile_without_model_name_and_writes_nothing() {
+        let dir = crate::testutil::temp_dir("import-xolotl-apply-nomodel");
+        let profile = write_fixture(&dir, "profile.json", r#"{"exe": "C:\\Xolotl\\x.exe"}"#);
+        let body = "# keep\nname: m\nengine: xolotl\nserve_model: keep-me\n";
+        let row = write_fixture(&dir, "row.yaml", body);
+        let error = apply_xolotl_row(&profile, &row).expect_err("missing model_name must refuse");
+        assert!(error.contains("declares no `model_name`"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            body,
+            "the refusal wrote to the row"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "the refusal creates no residues"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn xolotl_mapper_drift(
+        entries: &[KnobMap],
+        manifest: &str,
+        policy_knobs: &[&str],
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let section = manifest_section(manifest, "xolotl");
+        let typed = match manifest_strata_typed(&section) {
+            Ok(typed) => typed,
+            Err(error) => return vec![error],
+        };
+        for entry in entries {
+            if entry.profile_key == "model_name" {
+                if entry.row_key != "serve_model" {
+                    errors.push(format!(
+                        "row identity mapping `model_name` targets `{}`, not `serve_model`",
+                        entry.row_key
+                    ));
+                }
+                continue;
+            }
+            if !policy_knobs.contains(&entry.row_key) {
+                errors.push(format!(
+                    "mapper target `{}` is not in the xolotl policy knob table",
+                    entry.row_key
+                ));
+            }
+            if let Some(target) = typed.get(entry.profile_key) {
+                if target.as_str() != entry.row_key {
+                    errors.push(format!(
+                        "manifest maps `{}` to `{target}`, mapper targets `{}`",
+                        entry.profile_key, entry.row_key
+                    ));
+                }
+            } else {
+                let expected = format!("xolotl_{}", entry.profile_key);
+                if entry.row_key != expected.as_str() {
+                    errors.push(format!(
+                        "mapper maps profile key `{}` to `{}`, manifest shorthand expects `{expected}`",
+                        entry.profile_key, entry.row_key
+                    ));
+                }
+                let declared = section.contains(&format!("`{}`", entry.profile_key))
+                    && (section.contains(&format!("`{expected}`"))
+                        || section.contains(&format!("`{expected}:`")));
+                if !declared {
+                    errors.push(format!(
+                        "manifest does not declare typed knob `{}` -> `{expected}`",
+                        entry.profile_key
+                    ));
+                }
+            }
+        }
+        for (profile_key, target) in &typed {
+            if !entries.iter().any(|entry| {
+                entry.profile_key == profile_key.as_str() && entry.row_key == target.as_str()
+            }) {
+                errors.push(format!(
+                    "manifest typed `{profile_key}` -> `{target}` has no matching mapper entry"
+                ));
+            }
+        }
+        for &knob in policy_knobs {
+            if matches!(
+                knob,
+                "xolotl_python" | "xolotl_launcher" | "xolotl_profile_extra"
+            ) {
+                continue;
+            }
+            if !entries.iter().any(|entry| entry.row_key == knob) {
+                errors.push(format!("policy knob `{knob}` has no mapper target"));
+            }
+        }
+        errors
+    }
+
+    /// The xolotl mapper table is parity-pinned to the policy knob table and
+    /// the checked-in manifest, the same way the knob gate reads them.
+    #[test]
+    fn the_xolotl_mapper_matches_the_policy_knobs_and_manifest() {
+        let policy = crate::engine::policy::engine_policy("xolotl").expect("xolotl policy row");
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(errors.is_empty(), "mapper drift: {errors:#?}");
+    }
+
+    #[test]
+    fn an_injected_xolotl_mapper_drift_fails_the_parity_check() {
+        let policy = crate::engine::policy::engine_policy("xolotl").expect("xolotl policy row");
+        let mut drifted = XOLOTL_LANE.mapped.to_vec();
+        for entry in &mut drifted {
+            if entry.profile_key == "exe" {
+                entry.row_key = "xolotl_drifted";
+            }
+        }
+        let errors = xolotl_mapper_drift(&drifted, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains("xolotl_drifted")),
+            "a changed mapper target must fail parity: {errors:#?}"
+        );
+        let mut dropped = XOLOTL_LANE.mapped.to_vec();
+        dropped.retain(|entry| entry.profile_key != "sampling");
+        let errors = xolotl_mapper_drift(&dropped, ENGINE_KNOBS_MANIFEST, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains("sampling")),
+            "a dropped mapper entry must fail parity: {errors:#?}"
+        );
+        let without_exe: Vec<&str> = policy
+            .knobs
+            .iter()
+            .copied()
+            .filter(|knob| *knob != "xolotl_exe")
+            .collect();
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_exe);
+        assert!(
+            errors.iter().any(|error| error.contains("xolotl_exe")),
+            "a policy knob missing from the table must fail parity: {errors:#?}"
+        );
+        let manifest =
+            ENGINE_KNOBS_MANIFEST.replace("`xolotl_parallel:`", "`xolotl_parallel_drifted:`");
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "manifest maps `parallel` to `xolotl_parallel_drifted`, mapper targets `xolotl_parallel`"
+            )),
+            "a changed manifest target must fail parity: {errors:#?}"
+        );
+        let manifest =
+            ENGINE_KNOBS_MANIFEST.replace("`xolotl_*:` row keys", "`xolotl_drift_*:` row keys");
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "manifest maps `sampling` to `xolotl_drift_sampling`, mapper targets `xolotl_sampling`"
+            )),
+            "a changed manifest shorthand target must fail parity: {errors:#?}"
+        );
+        let manifest =
+            ENGINE_KNOBS_MANIFEST.replace("`gpu`, `sampling`, `aliases`", "`gpu`, `aliases`");
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("sampling") && error.contains("xolotl_sampling")),
+            "a key removed from the manifest typed row must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST
+            .replace("| `parallel` | typed | `xolotl_parallel:` (1..=16) |\n", "");
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("parallel") && error.contains("xolotl_parallel")),
+            "a removed manifest typed row must fail parity: {errors:#?}"
+        );
+        for (profile_key, target, manifest) in [
+            (
+                "aliases",
+                "xolotl_aliases",
+                ENGINE_KNOBS_MANIFEST
+                    .replace("`xolotl_*:` row keys", "`xolotl_renamed_*:` row keys"),
+            ),
+            (
+                "reasoning_budget_tokens",
+                "xolotl_reasoning_budget",
+                ENGINE_KNOBS_MANIFEST.replace(
+                    "`xolotl_reasoning_budget:`",
+                    "`xolotl_renamed_reasoning_budget:`",
+                ),
+            ),
+        ] {
+            let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+            assert!(
+                errors.iter().any(|error| error.contains(profile_key)),
+                "manifest drift on `{profile_key}` must fail parity: {errors:#?}"
+            );
+            let without_target: Vec<&str> = policy
+                .knobs
+                .iter()
+                .copied()
+                .filter(|knob| *knob != target)
+                .collect();
+            let errors =
+                xolotl_mapper_drift(XOLOTL_LANE.mapped, ENGINE_KNOBS_MANIFEST, &without_target);
+            assert!(
+                errors.iter().any(|error| error.contains(target)),
+                "policy drift on `{target}` must fail parity: {errors:#?}"
+            );
+            let mut missing = XOLOTL_LANE.mapped.to_vec();
+            missing.retain(|entry| entry.profile_key != profile_key);
+            let errors = xolotl_mapper_drift(&missing, ENGINE_KNOBS_MANIFEST, policy.knobs);
+            assert!(
+                errors.iter().any(|error| error.contains(profile_key)),
+                "a missing mapper entry for `{profile_key}` must fail parity: {errors:#?}"
+            );
+            assert!(
+                errors.iter().any(|error| error.contains(target)),
+                "a missing mapper entry for `{profile_key}` must leave `{target}` uncovered: \
+                 {errors:#?}"
+            );
+            let mut wrong = XOLOTL_LANE.mapped.to_vec();
+            for entry in &mut wrong {
+                if entry.profile_key == profile_key {
+                    entry.row_key = "xolotl_wrong";
+                }
+            }
+            let errors = xolotl_mapper_drift(&wrong, ENGINE_KNOBS_MANIFEST, policy.knobs);
+            assert!(
+                errors.iter().any(|error| error.contains(profile_key)),
+                "a wrong mapper target for `{profile_key}` must fail parity: {errors:#?}"
+            );
+            assert!(
+                errors.iter().any(|error| error.contains("xolotl_wrong")),
+                "a wrong mapper target for `{profile_key}` must be named: {errors:#?}"
+            );
+        }
+        let manifest = ENGINE_KNOBS_MANIFEST.replace(
+            "| `reasoning_budget_tokens` | typed | `xolotl_reasoning_budget:` |",
+            "| `reasoning_budget_tokens` | typed | `xolotl_reasoning_budget_tokens:` |",
+        );
+        let errors = xolotl_mapper_drift(XOLOTL_LANE.mapped, &manifest, policy.knobs);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("reasoning_budget_tokens")
+                    && error.contains("xolotl_reasoning_budget_tokens")),
+            "an explicit wrong manifest target must fail parity: {errors:#?}"
+        );
+    }
+
+    fn xolotl_vision_key_drift(fields: &[VisionField], adapter_keys: &str) -> Vec<String> {
+        let adapter: Vec<&str> = adapter_keys.split(',').map(str::trim).collect();
+        let mut errors = Vec::new();
+        if fields.len() != adapter.len() {
+            errors.push(format!(
+                "import vision lists {} keys, adapter lists {} ({adapter:?})",
+                fields.len(),
+                adapter.len()
+            ));
+        }
+        for (index, field) in fields.iter().enumerate() {
+            match adapter.get(index) {
+                Some(key) if *key == field.key => {}
+                Some(key) => errors.push(format!(
+                    "import vision key `{}` at position {index} differs from adapter `{key}`",
+                    field.key
+                )),
+                None => errors.push(format!(
+                    "import vision key `{}` at position {index} is absent from the adapter list",
+                    field.key
+                )),
+            }
+        }
+        errors
+    }
+
+    fn xolotl_vision_parser_acceptance(fields: &[VisionField]) -> Result<(), String> {
+        let dir = crate::testutil::temp_dir("import-xolotl-vision-parse");
+        let make = |tag: &str, ext: &str| -> std::path::PathBuf {
+            let path = dir.join(format!("{tag}.{ext}"));
+            std::fs::write(&path, b"x").expect("vision fixture file");
+            path
+        };
+        let python = make("python", "exe");
+        let launcher = make("launcher", "py");
+        let exe = make("vision-exe", "exe");
+        let tokenizer = make("tokenizer", "bin");
+        let mmproj = make("mmproj", "gguf");
+        let model = make("vision-model", "gguf");
+        let weights = make("weights", "safetensors");
+        let reference_dir = dir.join("reference");
+        std::fs::create_dir_all(&reference_dir).expect("vision fixture reference dir");
+        let tokens: Vec<String> = fields
+            .iter()
+            .map(|field| match field.key {
+                "exe" => format!("exe={}", exe.display()),
+                "python" => format!("python={}", python.display()),
+                "mmproj" => format!("mmproj={}", mmproj.display()),
+                "model" => format!("model={}", model.display()),
+                "reference_dir" => format!("reference_dir={}", reference_dir.display()),
+                "weights" => format!("weights={}", weights.display()),
+                "dtype" => "dtype=bf16".to_string(),
+                "device" => "device=cuda".to_string(),
+                "offload" | "tf32" | "gpu" => format!("{}=true", field.key),
+                "warmup_tokens" | "threads" | "max_tokens" | "min_tokens" => {
+                    format!("{}=1024", field.key)
+                }
+                other => format!("{other}=x"),
+            })
+            .collect();
+        let pairs = [
+            ("xolotl_python", python.display().to_string()),
+            ("xolotl_launcher", launcher.display().to_string()),
+            ("xolotl_cwd", dir.display().to_string()),
+            ("xolotl_exe", exe.display().to_string()),
+            ("xolotl_tokenizer", tokenizer.display().to_string()),
+            ("serve_model", "xolotl-vision-parity".to_string()),
+            ("load_timeout", "900".to_string()),
+            ("xolotl_vision", tokens.join(" ")),
+        ];
+        let row: BTreeMap<String, String> = pairs
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+        let entry = crate::model::ModelEntry::from_flat(&row, "xolotl-vision-parity")
+            .expect("the vision parity row parses");
+        let verdict = crate::engine::xolotl::validate_row(&entry)
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        verdict
+    }
+
+    /// The import vision key list is bound to the adapter key list and parser:
+    /// all 15 `XOLOTL_VISION` keys match `xolotl::VISION_KEYS` in exact order
+    /// and `validate_row`/`vision_block` accepts a token line emitted from them.
+    #[test]
+    fn xolotl_vision_keys_match_the_adapter_and_parse_for_every_key() {
+        assert_eq!(XOLOTL_VISION.len(), 15);
+        let drift = xolotl_vision_key_drift(XOLOTL_VISION, crate::engine::xolotl::VISION_KEYS);
+        assert!(drift.is_empty(), "import vision key drift: {drift:#?}");
+        xolotl_vision_parser_acceptance(XOLOTL_VISION).expect("every import vision key parses");
+    }
+
+    /// Falsifier: an extra key added to the import list (`foo`) fails both the
+    /// adapter key-list comparison and the parser acceptance check.
+    #[test]
+    fn an_injected_xolotl_vision_key_fails_the_adapter_binding_check() {
+        let mut injected = XOLOTL_VISION.to_vec();
+        injected.push(VisionField {
+            key: "foo",
+            kind: VisionFieldKind::String,
+        });
+        let drift = xolotl_vision_key_drift(&injected, crate::engine::xolotl::VISION_KEYS);
+        assert!(
+            drift.iter().any(|error| error.contains("foo")),
+            "an extra import vision key must fail the adapter key-list check: {drift:#?}"
+        );
+        let refusal = xolotl_vision_parser_acceptance(&injected)
+            .expect_err("an extra import vision key must fail the adapter parser");
+        assert!(
+            refusal.contains("`foo`") && refusal.contains("is not one of"),
+            "the adapter must refuse the extra vision key by name: {refusal}"
+        );
     }
 }

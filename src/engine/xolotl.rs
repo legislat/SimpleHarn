@@ -480,7 +480,7 @@ const PARALLEL_MIN: u64 = 1;
 const PARALLEL_MAX: u64 = 16;
 
 /// The closed `xolotl_vision` key set, in refusal voice.
-const VISION_KEYS: &str = "exe, python, mmproj, model, reference_dir, weights, \
+pub(crate) const VISION_KEYS: &str = "exe, python, mmproj, model, reference_dir, weights, \
                            dtype, device, offload, tf32, warmup_tokens, threads, \
                            max_tokens, min_tokens, gpu";
 

@@ -82,11 +82,47 @@ are deleted. `category`, `vram_gb`, `cost`, `load_timeout`, `min_turn`,
 the row lines the merge changed. The merge key rules are in
 `docs/reference/MODELS.md` (Strata engines).
 
+## `import xolotl`
+
+The migration verb for a manually managed Xolotl profile. It reads the profile
+and emits the model-row YAML knob block. It is a command, not a serve: no
+single-instance guard, no config read, and no listener. It is the sanctioned
+reader of a manual Xolotl profile.
+
+Print the block, write nothing:
+
+```text
+simpleharn import xolotl <profile.json>
+```
+
+The YAML knob block goes to stdout. stdout carries only that YAML, with no
+log decoration, so you can pipe it. The command touches neither the profile
+file nor any model row.
+
+Merge the block into a live row:
+
+```text
+simpleharn import xolotl <profile.json> --apply <row.yaml>
+```
+
+`--apply` merges the block into the row file in one atomic write. The target
+row must be an `xolotl` row. Xolotl-owned keys and `serve_model` are replaced.
+Stale `xolotl_*` keys are deleted, including a legacy `xolotl_config` line.
+`xolotl_python`, `xolotl_launcher`, and `xolotl_profile_extra` are preserved
+byte-verbatim: `xolotl_python` and `xolotl_launcher` are row-only keys the
+profile does not carry, and the profile's fork extras stay reported as `# not
+mapped` and are never merged into `xolotl_profile_extra`. Copy those lines from
+the row you are replacing. `category`, `vram_gb`, `cost`, `load_timeout`,
+`min_turn`, `launch_only_with_at_least_vram_free`, `name`, `model`, comments,
+and key order are preserved. The reply line counts the row lines that changed.
+The mapping rules and the vision key set are in `docs/reference/MODELS.md`
+(Xolotl engines).
+
 ## Exit behavior
 
 - A successful print or apply exits with code `0`.
 - A refused import names the reason on the tracing stream and exits with a
   non-zero code. A refused `--apply` writes nothing: a missing, unreadable,
-  duplicate-key, empty, or non-strata target is refused with a named reason.
+  duplicate-key, empty, or wrong-engine target is refused with a named reason.
 - A wrong verb, a missing profile path, or an extra argument prints the usage
   line and exits with a non-zero code.

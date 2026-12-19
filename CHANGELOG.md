@@ -45,6 +45,12 @@ re-tagged.
 - `simpleharn import strata` now maps the profile keys `aliases` and
   `reasoning_budget_tokens` to the row keys `strata_aliases` and
   `strata_reasoning_budget`.
+- `simpleharn import xolotl <profile.json>` now maps a manual Xolotl profile
+  to the `xolotl_*` row keys. `--apply <row.yaml>` preserves `xolotl_python`,
+  `xolotl_launcher`, and `xolotl_profile_extra`, replaces the emitted keys,
+  and deletes stale `xolotl_*` keys. A `vision` block without `gpu` imports
+  as `gpu=false`, and a duplicate `--vision` token in `args` beside the
+  block is refused.
 
 ### Fixed
 

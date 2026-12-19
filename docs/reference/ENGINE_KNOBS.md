@@ -77,7 +77,8 @@ the checked-in manifest the gate reads.
 
 | Key/flag | Support | Row key or forced reason |
 |---|---|---|
-| `exe`, `args`, `cwd`, `tokenizer`, `lib_dirs`, `env`, `gpu`, `sampling`, `aliases`, `reasoning_budget_tokens` | typed | `xolotl_*:` row keys |
+| `exe`, `args`, `cwd`, `tokenizer`, `lib_dirs`, `env`, `gpu`, `sampling`, `aliases` | typed | `xolotl_*:` row keys |
+| `reasoning_budget_tokens` | typed | `xolotl_reasoning_budget:` |
 | `vision` | typed | `xolotl_vision:` (shim key set incl. `threads`, `max_tokens`, `min_tokens`; `gpu` default false; emits `--vision`) |
 | `parallel` | typed | `xolotl_parallel:` (1..=16) |
 | `other non-forced profile keys` | passthrough | `xolotl_profile_extra:` (JSON; reviewed denylist) |

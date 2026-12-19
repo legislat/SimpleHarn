@@ -325,15 +325,18 @@ One harness process, one tokio runtime, plus OS-level children:
 
 ## 6. Configuration layers L1/L2/L3
 
-- L1 import: engine-native artifacts (strata profile JSON, operator scripts)
-  are copied in by an explicit operator verb, then forgotten. The one
-  sanctioned reader is the import bridge (`src/import.rs`, `strata_yaml`;
-  CLI in `src/main.rs`): `simpleharn import strata <profile.json>` emits a
-  yaml knob block and, without `--apply`, touches neither the row nor the
-  profile; `--apply <row.yaml>` merges the block into the live row (ruling
-  2026-11-03).
-  Harness-forced fields found in L1 are reported as dropped; the serve path never reads an
-  L1 file.
+- L1 import: engine-native artifacts (strata and xolotl profiles, operator
+  scripts) are copied in by an explicit operator verb, then forgotten. The
+  sanctioned reader is the import bridge (`src/import.rs`,
+  `strata_yaml`/`xolotl_yaml`; CLI in `src/main.rs`):
+  `simpleharn import strata <profile.json>` and
+  `simpleharn import xolotl <profile.json>` emit a yaml knob block and,
+  without `--apply`, touch neither the row nor the profile;
+  `--apply <row.yaml>` merges the block into the live row (ruling 2026-11-03).
+  Harness-forced fields found in L1 are reported as dropped; the serve path
+  never reads an L1 file. The xolotl lane also refuses a duplicate `--vision`
+  token in `args` beside its vision block and emits an explicit `gpu=false`
+  when the profile omits `vision.gpu`.
 - L2 intent: the hand-authored per-model records in `ModelConf/*.yaml` and
   `ModelConf/*.yml`. `src/model/scan.rs` builds the typed catalog
   (`model::ModelEntry`): only regular non-symlink `*.yaml` and `*.yml` files
@@ -404,7 +407,7 @@ One harness process, one tokio runtime, plus OS-level children:
 | `src/process.rs` | Job-Object supervision, script staging, single-instance guard, log files |
 | `src/ownership.rs` | `SpawnTicket` provenance, `ContainerClaims` ledger, boot-reap rule |
 | `src/custody.rs` | harness-side custody sidecar for strata launches |
-| `src/import.rs` | strata profile import bridge (emits yaml, applies nothing) |
+| `src/import.rs` | strata and xolotl profile import bridge (emits yaml, merges under `--apply`) |
 | `src/listeners.rs` | listener health registry and verdicts |
 | `src/api/` | public and control HTTP surface, guards, proxy |
 | `src/webui/` | embedded control page assets |
