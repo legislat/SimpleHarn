@@ -326,17 +326,22 @@ One harness process, one tokio runtime, plus OS-level children:
 ## 6. Configuration layers L1/L2/L3
 
 - L1 import: engine-native artifacts (strata and xolotl profiles, llama flat
-  launcher configs, Basalt v2 server configs, Maya L1 JSON configs, operator scripts) are copied in
+  launcher configs, Basalt v2 server configs, Maya L1 JSON configs) are copied in
   by an explicit operator verb, then forgotten. The sanctioned reader is the
   import bridge
-  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`/`basalt_yaml`/`maya_yaml`; CLI
-  in `src/main.rs`): `simpleharn import strata <profile.json>`,
+  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`/`basalt_yaml`/`maya_yaml`,
+  plus the refusal-only `ninfer_yaml`; CLI in `src/main.rs`):
+  `simpleharn import strata <profile.json>`,
   `simpleharn import xolotl <profile.json>`,
   `simpleharn import llama <config.yaml>`,
   `simpleharn import basalt <basalt_server_config.json>`, and
   `simpleharn import maya <config.json>` emit a yaml knob block
   and, without `--apply`, touch neither the row nor the source file;
   `--apply <row.yaml>` merges the block into the live row (ruling 2026-11-03).
+  `simpleharn import ninfer <legacy-script>` is a refusal-only migration door:
+  it opens no script, touches no target row, emits no yaml, and returns the
+  migration sentence naming `ninfer_autostart` and template mode; harness log
+  sink initialization is normal process startup.
   Harness-forced fields found in L1 are reported as dropped; the serve path
   never reads an L1 file. The xolotl lane also refuses a duplicate `--vision`
   token in `args` beside its vision block and emits an explicit `gpu=false`

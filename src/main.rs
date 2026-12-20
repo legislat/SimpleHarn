@@ -156,7 +156,7 @@ struct ImportVerb {
 
 /// The CLI import verbs the binary answers. One row is one engine lane behind
 /// `run_cli`; at present the strata, xolotl, llama, basalt, and maya lanes are
-/// implemented verbs.
+/// implemented verbs, and the ninfer lane is a refusal-only migration door.
 const IMPORT_VERBS: &[ImportVerb] = &[
     ImportVerb {
         name: "strata",
@@ -183,14 +183,21 @@ const IMPORT_VERBS: &[ImportVerb] = &[
         emit: simpleharn::import::maya_yaml,
         apply: simpleharn::import::apply_maya_row,
     },
+    ImportVerb {
+        name: "ninfer",
+        emit: simpleharn::import::ninfer_yaml,
+        apply: simpleharn::import::apply_ninfer_row,
+    },
 ];
 
 /// The command-line verbs the binary answers instead of booting. Each row in
-/// `IMPORT_VERBS` names one engine lane behind `import`: the yaml lands on
-/// stdout (pipeable bytes, no log decoration), refusals on the tracing stream.
-/// `--apply <row.yaml>` merges the block into the live row instead of printing
-/// it; the merge refuses loudly and writes nothing. `None` means "not a command
-/// line, boot the harness".
+/// `IMPORT_VERBS` names one engine lane behind `import`. The emit and apply
+/// lanes put the yaml on stdout (pipeable bytes, no log decoration); refusals
+/// go to the tracing stream. `--apply <row.yaml>` merges the block into the
+/// live row instead of printing it; the merge refuses loudly and writes nothing.
+/// The ninfer row is a refusal-only migration door: it emits no yaml, opens no
+/// script, and touches no target row. `None` means "not a command line, boot
+/// the harness".
 fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let first = words.next()?;
     if first != "import" {
@@ -200,14 +207,22 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
-            "usage: simpleharn import <strata|xolotl|llama|basalt|maya> <profile|config> [--apply <row.yaml>] \
-             (prints the row yaml and writes nothing, or merges the block into the row)"
+            "usage: simpleharn import <strata|xolotl|llama|basalt|maya|ninfer> <profile|config> \
+             [--apply <row.yaml>] (prints the row yaml and writes nothing, or merges the block \
+             into the row; ninfer refuses with the migration sentence and reads nothing)"
         );
     };
     let Some(verb) = IMPORT_VERBS.iter().find(|verb| verb.name == verb_name) else {
         usage();
         return Some(ExitCode::FAILURE);
     };
+    if verb.name == "ninfer" {
+        // Refusal-only migration door: the legacy ninfer autostart path is
+        // removed. Refuse every argument shape before touching any file.
+        let reason = simpleharn::import::ninfer_refusal(path.trim());
+        tracing::error!(reason = %reason, "import refused");
+        return Some(ExitCode::FAILURE);
+    }
     if path.trim().is_empty() {
         usage();
         return Some(ExitCode::FAILURE);
@@ -260,11 +275,11 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     observability::init();
-    // `simpleharn import <strata|xolotl|llama|basalt|maya> <profile|config>`:
+    // `simpleharn import <strata|xolotl|llama|basalt|maya|ninfer> <profile|config>`:
     // the one-shot migration tool — read a manual engine profile or flat
-    // config, print the row yaml, delete nothing. It is a command, not a
-    // serve: no guard, no config, no listener, and the only sanctioned reader
-    // of a manual profile or config.
+    // config, print the row yaml, delete nothing; ninfer refuses with the
+    // migration sentence, opens no script, and emits no yaml. It is a command,
+    // not a serve: no guard, no config, no listener.
     if let Some(code) = run_cli(words) {
         return code;
     }
@@ -1326,9 +1341,12 @@ mod tests {
     use simpleharn::config::{self, AppConfig, CategoryConfig, CategoryId, ConfigError};
     use simpleharn::engine::EngineRuntime;
     use std::sync::atomic::Ordering;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tower::ServiceExt;
+    use tracing::Subscriber;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::Layer;
 
     fn error_text(errors: &[ConfigError]) -> String {
         errors
@@ -1336,6 +1354,35 @@ mod tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[derive(Clone)]
+    struct RefusalCapture(Arc<Mutex<Vec<String>>>);
+
+    struct RefusalVisitor<'a> {
+        parts: &'a mut Vec<String>,
+    }
+
+    impl tracing::field::Visit for RefusalVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.parts.push(format!("{}={:?}", field.name(), value));
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for RefusalCapture {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let mut parts = Vec::new();
+            event.record(&mut RefusalVisitor { parts: &mut parts });
+            self.0.lock().expect("capture lock").push(parts.join(" "));
+        }
+    }
+
+    fn run_cli_capturing(words: Vec<String>) -> (Option<std::process::ExitCode>, String) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(RefusalCapture(lines.clone()));
+        let code = tracing::subscriber::with_default(subscriber, || run_cli(words.into_iter()));
+        let text = lines.lock().expect("capture lock").join("\n");
+        (code, text)
     }
 
     #[test]
@@ -1356,7 +1403,8 @@ mod tests {
 
     /// The CLI door: only `import` is answered (anything
     /// else boots the harness), `--apply` takes exactly one row path, and every
-    /// malformed shape is refused with a usage error instead of a boot.
+    /// malformed shape is refused with a usage error instead of a boot. The
+    /// ninfer verb is the refusal-only migration door.
     #[test]
     fn run_cli_answers_only_import_and_refuses_malformed_shapes() {
         // Not our verb: the harness boots, the CLI answers nothing.
@@ -1382,6 +1430,7 @@ mod tests {
         for words in [
             vec!["import".to_string()],
             vec!["import".to_string(), "strata".to_string()],
+            vec!["import".to_string(), "bogus".to_string(), profile.clone()],
             vec!["import".to_string(), "ninfer".to_string(), profile.clone()],
             vec!["import".to_string(), "basalt".to_string(), profile.clone()],
             vec!["import".to_string(), "llama".to_string()],
@@ -1553,6 +1602,201 @@ mod tests {
             ),
             Some(std::process::ExitCode::FAILURE),
             "a xolotl profile without model_name must refuse"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ninfer CLI lane is refusal-only: every argument shape refuses with
+    /// the engine migration sentence naming `ninfer_autostart` and template
+    /// mode, opens no script, touches no target row, and emits no yaml. Expected
+    /// refusal text derives from the public `ninfer_refusal` door; the import
+    /// test anchors the explicit engine wording. Falsifier: a script read or a
+    /// usage refusal changes the message or touches the sentinel fixtures.
+    #[test]
+    fn run_cli_ninfer_refuses_with_migration_sentence_and_touches_nothing() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-ninfer");
+        let script = dir.join("legacy-autostart.sh");
+        let script_body = "#!/usr/bin/env bash\n# secret-sentinel-script\ndocker run image\n";
+        std::fs::write(&script, script_body).expect("script fixture");
+        let script_bytes = std::fs::read(&script).expect("script bytes");
+        let missing = dir.join("absent-autostart.sh");
+        let row = dir.join("row.yaml");
+        let row_body =
+            "name: keep\nengine: ninfer\nninfer_container: keep-box\n# secret-sentinel-row\n";
+        std::fs::write(&row, row_body).expect("row fixture");
+        let row_bytes = std::fs::read(&row).expect("row bytes");
+        let profile = dir.join("profile.json");
+        std::fs::write(
+            &profile,
+            r#"{"exe": "C:\\Strata\\strata.exe", "model_name": "m"}"#,
+        )
+        .expect("strata profile");
+        let profile_bytes = std::fs::read(&profile).expect("profile bytes");
+        let dir_names = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let names_before = dir_names();
+        let refusal = |words: Vec<String>, expected_script: &str| -> String {
+            let (code, text) = run_cli_capturing(words.clone());
+            assert_eq!(
+                code,
+                Some(std::process::ExitCode::FAILURE),
+                "ninfer must refuse: {words:?}"
+            );
+            assert!(text.contains("import refused"), "{words:?}: {text}");
+            let expected = simpleharn::import::ninfer_refusal(expected_script);
+            assert!(text.contains(&expected), "{words:?}: {text}");
+            assert!(
+                !text.contains("secret-sentinel-script"),
+                "{words:?}: {text}"
+            );
+            assert!(!text.contains("secret-sentinel-row"), "{words:?}: {text}");
+            text
+        };
+        let script_path = script.display().to_string();
+        let missing_path = missing.display().to_string();
+        let row_path = row.display().to_string();
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                script_path.clone(),
+            ],
+            &script_path,
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                missing_path.clone(),
+            ],
+            &missing_path,
+        );
+        let missing_text = refusal(vec!["import".to_string(), "ninfer".to_string()], "");
+        let empty_text = refusal(
+            vec!["import".to_string(), "ninfer".to_string(), String::new()],
+            "",
+        );
+        assert_eq!(
+            missing_text, empty_text,
+            "missing and empty script arguments share the migration refusal"
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                script_path.clone(),
+                "--apply".to_string(),
+                row_path.clone(),
+            ],
+            &script_path,
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                script_path.clone(),
+                "--apply".to_string(),
+            ],
+            &script_path,
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                script_path.clone(),
+                "tail".to_string(),
+            ],
+            &script_path,
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                script_path.clone(),
+                "--merge".to_string(),
+                row_path.clone(),
+            ],
+            &script_path,
+        );
+        refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                "--apply".to_string(),
+                row_path.clone(),
+            ],
+            "--apply",
+        );
+        let control_path = format!("{script_path}\n\x1b[31m`spoof`.sh");
+        let control_text = refusal(
+            vec![
+                "import".to_string(),
+                "ninfer".to_string(),
+                control_path.clone(),
+            ],
+            &control_path,
+        );
+        assert!(
+            !control_text.chars().any(|ch| ch.is_ascii_control()),
+            "raw control in refusal log: {control_text:?}"
+        );
+        assert!(control_text.contains("\\x0a"), "{control_text}");
+        assert!(control_text.contains("\\x1b"), "{control_text}");
+        assert!(control_text.contains("`spoof`"), "{control_text}");
+        assert!(
+            !std::path::Path::new(&control_path).exists(),
+            "refusal created the control-character script path"
+        );
+        let (unsupported_code, unsupported_text) =
+            run_cli_capturing(vec!["import".to_string(), "bogus".to_string(), script_path]);
+        assert_eq!(
+            unsupported_code,
+            Some(std::process::ExitCode::FAILURE),
+            "an unsupported import verb must still refuse"
+        );
+        assert!(unsupported_text.contains("usage:"), "{unsupported_text}");
+        assert_eq!(
+            run_cli(
+                ["import", "strata", &profile.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS),
+            "the strata lane stays unaffected"
+        );
+        assert_eq!(
+            std::fs::read(&script).expect("script unchanged"),
+            script_bytes,
+            "refusal touched the legacy script"
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "refusal touched the target row"
+        );
+        assert_eq!(
+            std::fs::read(&profile).expect("profile unchanged"),
+            profile_bytes,
+            "emit-only touched the strata profile"
+        );
+        assert!(!missing.exists(), "refusal created the absent script path");
+        assert_eq!(
+            dir_names(),
+            names_before,
+            "refusal left residues in the directory"
+        );
+        assert!(
+            !names_before
+                .iter()
+                .any(|name| name.contains(".tmp") || name.contains(".sh.tmp")),
+            "no temp residue: {names_before:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

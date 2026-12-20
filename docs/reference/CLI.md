@@ -281,11 +281,35 @@ unrelated row fields, comments, and key order are preserved. The `maya_config`
 target file is never opened, written, or rewritten. The reply line counts the
 row lines that changed. A second apply is a fixed point.
 
+## `import ninfer`
+
+The refusal-only migration door for the removed legacy `ninfer_autostart`
+launch path. It is a command, not a serve: no single-instance guard, no config
+read, and no listener. It opens no script, touches no target row, and emits no
+yaml; harness log sink initialization is normal process startup.
+
+```text
+simpleharn import ninfer <legacy-script>
+```
+
+Every invocation refuses with the engine migration sentence. The sentence
+names `ninfer_autostart` and template mode, and it declares the required keys
+`ninfer_image`, `ninfer_model_name`, `ninfer_artifact`, and
+`ninfer_model_roots`. The refusal applies to an existing path, an absent path,
+a missing or empty path, `--apply <row.yaml>`, and malformed extra arguments.
+The command opens no script, touches no target row, emits no yaml, and exits
+with a non-zero code; harness log sink initialization is normal process startup.
+Template mode requirements and the `ninfer_image` companions are in
+`docs/reference/MODELS.md` (Ninfer engines).
+
 ## Exit behavior
 
 - A successful print or apply exits with code `0`.
 - A refused import names the reason on the tracing stream and exits with a
   non-zero code. A refused `--apply` writes nothing: a missing, unreadable,
   duplicate-key, empty, or wrong-engine target is refused with a named reason.
-- A wrong verb, a missing profile path, or an extra argument prints the usage
-  line and exits with a non-zero code.
+- `import ninfer` refuses every argument shape with the migration sentence and
+  exits with a non-zero code. It opens no script, touches no target row, and
+  emits no yaml; harness log sink initialization is normal process startup.
+- For every other lane, a wrong verb, a missing profile path, or an extra
+  argument prints the usage line and exits with a non-zero code.

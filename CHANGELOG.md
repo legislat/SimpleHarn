@@ -91,6 +91,12 @@ re-tagged.
   below-floor, or invalid `load_timeout` with the floor, deletes stale
   `maya_vision` when the config omits `vision`, keeps unrelated fields,
   comments, and key order, and never opens or rewrites the config file.
+- `simpleharn import ninfer <legacy-script>` is now a refusal-only verb for the
+  removed legacy ninfer autostart path. It refuses with the migration sentence
+  naming `ninfer_autostart` and template mode, opens no script, touches no
+  target row, and emits no yaml; harness log sink initialization is normal
+  process startup. Missing, empty, malformed, and `--apply` argument shapes
+  refuse with the same migration reason and exit with a non-zero code.
 
 ### Fixed
 

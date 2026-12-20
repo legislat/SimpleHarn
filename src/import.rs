@@ -7,7 +7,11 @@
 //! reader, map it to one structured field list, emit the row yaml the harness
 //! renders from, and — only under `--apply <row.yaml>` — merge that block into
 //! the live row. Each lane is the only sanctioned reader of its engine-side
-//! artifact — the serve path never opens one.
+//! artifact — the serve path never opens one. `simpleharn import ninfer
+//! <legacy-script>` is a refusal-only migration door: the legacy launch path is
+//! removed, so the door opens no script, touches no target row, emits no yaml,
+//! and returns the engine migration sentence naming the `ninfer_autostart` key
+//! and the template-mode keys.
 //!
 //! The output is honest about what a profile cannot carry: the scheduling keys
 //! (`category`, `vram_gb`, `cost`, `load_timeout`,
@@ -3731,6 +3735,53 @@ pub fn apply_basalt_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutc
 pub fn apply_maya_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
     let import = maya_import(config_path)?;
     apply_import(&MAYA_LANE, &import, row_path)
+}
+
+/// Escapes ASCII control characters in a refusal script argument so the log
+/// cannot carry raw newlines, ANSI escapes, or other controls.
+fn sanitize_ninfer_script(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    for ch in script.chars() {
+        if ch.is_ascii_control() {
+            out.push_str(&format!("\\x{:02x}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Returns the engine migration sentence for the removed legacy ninfer autostart
+/// launch path. Escapes ASCII control characters in `script`; normal paths stay
+/// byte-identical to the engine sentence. Reads no script, touches no target
+/// row, and emits no yaml.
+pub fn ninfer_refusal(script: &str) -> String {
+    crate::engine::ninfer::legacy_removed_sentence(&sanitize_ninfer_script(script))
+}
+
+/// The refusal-only `simpleharn import ninfer <legacy-script>` emit door.
+///
+/// The legacy launch path is removed, so this returns the migration sentence and
+/// never opens the script path, emits no yaml, and touches no target row.
+///
+/// # Errors
+///
+/// Always returns the migration sentence naming `ninfer_autostart` and the
+/// template-mode keys.
+pub fn ninfer_yaml(script_path: &Path) -> Result<String, String> {
+    Err(ninfer_refusal(&script_path.display().to_string()))
+}
+
+/// The refusal-only `simpleharn import ninfer <legacy-script> --apply <row.yaml>`
+/// door. It never reads the script, emits no yaml, and never touches the target
+/// row.
+///
+/// # Errors
+///
+/// Always returns the migration sentence naming `ninfer_autostart` and the
+/// template-mode keys.
+pub fn apply_ninfer_row(script_path: &Path, _row_path: &Path) -> Result<ApplyOutcome, String> {
+    Err(ninfer_refusal(&script_path.display().to_string()))
 }
 
 /// Shared row merge used by every lane: `lane` names the target engine, the
@@ -10317,5 +10368,123 @@ strata_uncensored: false
             errors.iter().any(|error| error.contains("extra")),
             "manifest typed drift must fail parity: {errors:#?}"
         );
+    }
+
+    /// The ninfer lane is refusal-only: an existing or absent script path, and
+    /// the emit and apply doors alike, return the engine migration sentence and
+    /// touch no script or row. The explicit engine wording anchor lives here;
+    /// other expectations derive from `legacy_removed_sentence` and
+    /// `ninfer_refusal`. Falsifier: a script reader or a row write changes the
+    /// sentinel bytes or leaves a residue.
+    #[test]
+    fn ninfer_import_is_a_refusal_door_with_no_read_and_no_write() {
+        let dir = crate::testutil::temp_dir("import-ninfer-door");
+        let script = dir.join("legacy-autostart.sh");
+        let script_body = "#!/usr/bin/env bash\n# secret-sentinel-script\ndocker run image\n";
+        std::fs::write(&script, script_body).expect("script fixture");
+        let script_bytes = std::fs::read(&script).expect("script bytes");
+        let missing = dir.join("absent-autostart.sh");
+        let row = dir.join("row.yaml");
+        let row_body =
+            "name: keep\nengine: ninfer\nninfer_container: keep-box\n# secret-sentinel-row\n";
+        std::fs::write(&row, row_body).expect("row fixture");
+        let row_bytes = std::fs::read(&row).expect("row bytes");
+        let anchor_script = "legacy-anchor.sh";
+        let anchor = crate::engine::ninfer::legacy_removed_sentence(anchor_script);
+        assert_eq!(
+            anchor,
+            "`ninfer_autostart` (legacy-anchor.sh) names the legacy launch path, which is \
+             removed: the harness no longer runs operator-written scripts. Migrate the \
+             row to the harness-rendered template: declare `ninfer_image` (the \
+             container image), `ninfer_model_name` (the directory that holds the \
+             artifact), `ninfer_artifact` (the file inside it), and `ninfer_model_roots` \
+             (comma-separated absolute WSL model directories), then delete the \
+             `ninfer_autostart` line.",
+            "engine migration sentence anchor"
+        );
+        assert_eq!(
+            ninfer_refusal(anchor_script),
+            anchor,
+            "import refusal delegates to the engine migration sentence"
+        );
+        for needle in [
+            "`ninfer_autostart`",
+            "harness-rendered template",
+            "`ninfer_image`",
+            "`ninfer_model_name`",
+            "`ninfer_artifact`",
+            "`ninfer_model_roots`",
+        ] {
+            assert!(anchor.contains(needle), "missing {needle}: {anchor}");
+        }
+        for path in [&script, &missing] {
+            let raw = path.display().to_string();
+            let expected = crate::engine::ninfer::legacy_removed_sentence(&raw);
+            assert_eq!(
+                ninfer_refusal(&raw),
+                expected,
+                "import refusal delegates to engine sentence for {path:?}"
+            );
+            let error = ninfer_yaml(path).expect_err("ninfer script import refuses");
+            assert_eq!(error, expected, "emit door for {path:?}");
+            assert!(!error.contains("secret-sentinel-script"), "{error}");
+            assert!(!error.contains("secret-sentinel-row"), "{error}");
+            let apply_error =
+                apply_ninfer_row(path, &row).expect_err("ninfer script apply refuses");
+            assert_eq!(apply_error, expected, "apply door for {path:?}");
+        }
+        let control_raw = "legacy\n\x1b[31m`fake`.sh\x7f";
+        let escaped = sanitize_ninfer_script(control_raw);
+        let expected_control = crate::engine::ninfer::legacy_removed_sentence(&escaped);
+        assert_eq!(
+            ninfer_refusal(control_raw),
+            expected_control,
+            "control characters are escaped before the engine sentence"
+        );
+        let control_error =
+            ninfer_yaml(Path::new(control_raw)).expect_err("control script import refuses");
+        assert_eq!(
+            control_error, expected_control,
+            "emit door for control script"
+        );
+        assert!(control_error.contains("\\x0a"), "{control_error}");
+        assert!(control_error.contains("\\x1b"), "{control_error}");
+        assert!(control_error.contains("\\x7f"), "{control_error}");
+        assert!(control_error.contains("`fake`"), "{control_error}");
+        assert!(
+            !control_error.chars().any(|ch| ch.is_ascii_control()),
+            "raw control in refusal: {control_error:?}"
+        );
+        let control_apply = apply_ninfer_row(Path::new(control_raw), &row)
+            .expect_err("control script apply refuses");
+        assert_eq!(control_apply, expected_control);
+        assert_eq!(
+            std::fs::read(&script).expect("script unchanged"),
+            script_bytes,
+            "refusal touched the legacy script"
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "refusal touched the target row"
+        );
+        assert!(!missing.exists(), "refusal created the absent script path");
+        assert!(
+            !Path::new(control_raw).exists(),
+            "refusal created the control-character script path"
+        );
+        let names: std::collections::BTreeSet<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "refusal left residues: {names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.to_string_lossy().contains(".tmp")),
+            "no temp residue: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
