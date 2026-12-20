@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [OpenAI-compatible surface scope, known-good configurations]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
@@ -253,7 +253,7 @@ page claims no full OpenAI parameter coverage.
   a proxy route the harness rewrite never touches the engine's own 404
   (section 4).
 - 401 answers a missing or wrong token, and 403 answers a foreign `Origin` on
-  a POST. The proxy routes are token-gated like every route. Tests
+  a mutating request. The proxy routes are token-gated like every route. Tests
   `control_token_gates_api_routes_but_never_the_page_itself` and
   `guards_refuse_rebinding_hosts_and_foreign_origins`.
 - A 500 keeps its class and hides the OS detail:

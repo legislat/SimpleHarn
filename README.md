@@ -47,8 +47,9 @@ You want one safe budget manager that never force-loads onto a full GPU and name
 blockers and the numbers on every refusal. You do not want to deal with software juggernauts
 with a million different options and built-in chat, downloader, and more.
 
-The `llama` path (llama.cpp) works on any machine that can run `llama-server.exe`. The
-`strata`, `basalt`, `maya`, and `ninfer` paths run when their engine is installed; see
+The `llama` path (llama.cpp) works on any machine that can run `llama-server`
+(`llama-server.exe` on Windows). The `strata`, `basalt`, `maya`, `ninfer`,
+and `xolotl` paths run when their engine is installed; see
 [ENGINE-RECIPES.md](docs/reference/ENGINE-RECIPES.md) for the wiring. They are tested on
 this operator's machine and may need adjustment elsewhere. Compared with llama-swap, which also swaps models, SimpleHarn
 adds a memory-accounting scheduler that refuses to overcommit. What this is not: it is
@@ -104,7 +105,7 @@ naming".
 
    Replace the placeholder model path with one real absolute GGUF path. Ready rows
    for every engine are in [examples/](examples/README.md). The `import` verb emits
-   row keys from a manual Strata profile; see
+   row keys from a manual Strata or Xolotl profile; see
    [docs/reference/CLI.md](docs/reference/CLI.md). The full schema is in
    [docs/reference/MODELS.md](docs/reference/MODELS.md).
 3. Double-click `SimpleHarn.vbs`, open `http://127.0.0.1:8708/`, and load the model.
@@ -150,16 +151,19 @@ models can stay on the Windows drives under `/mnt`.
    The filename, for example `example.yaml`, is the model identity. The schema is in
    [MODELS.md](docs/reference/MODELS.md).
 
-2. Run `target\release\simpleharn.exe` with the `ModelConf` folder beside it. First run
-   probes the GPU total (NVML), prefers a `llama-server.exe` found on PATH, and records
-   the winner. It writes the authoritative `simpleharn.json` beside the exe, and it binds
+2. On Windows, run `target\release\simpleharn.exe` with the `ModelConf` folder
+   beside it. On Linux, build without the tray feature (`cargo build --release`)
+   and run `target/release/simpleharn` headless with `ModelConf` beside it. First
+   run probes the GPU total (NVML), prefers a `llama-server` (`llama-server.exe`
+   on Windows) found on PATH, and records the winner. It writes the authoritative
+   `simpleharn.json` beside the exe, and it binds
    loopback only. The binary embeds no engine install path. `llama_server_exe`
    is an optional global default. A llama row may override it for its own
    fork. It never overwrites a config file that already exists. The harness
    ignores pre-rename config files and creates `simpleharn.json`.
 
-   To start it without a console window, double-click `SimpleHarn.vbs` beside the exe.
-   Run `simpleharn.exe` directly when you want the live tracing console.
+   On Windows, to start it without a console window, double-click `SimpleHarn.vbs`
+   beside the exe. Run `simpleharn.exe` directly when you want the live tracing console.
 
 3. Open `http://127.0.0.1:8708/`. Load one model on the page. The harness starts that
    model's engine. No engine runs before a load.
@@ -203,9 +207,10 @@ port matrix, the engine port plan, and the eviction rules live in
 
 ## Control page and tray
 
-The page shows category tabs (each naming its port, loaded resident, and inline
-Unload control), memory bars (observed VRAM, the reserve, in-flight bookings,
-host RAM), per-model rows with Load and Default, recent jobs, and the harness log. A
+The page shows category tabs (each naming its port, loaded resident, inline
+Unload control, and idle auto-unload control), memory bars (observed VRAM,
+the reserve, in-flight bookings, host RAM), per-model rows with Load and
+Default, recent jobs, and the harness log. A
 rescan re-reads the catalog; a failed action shows its reason once, in a
   dismissible banner between the tabs and the table, or as the job row when the
   server recorded one; a serving model keeps the launch it was spawned with, so an

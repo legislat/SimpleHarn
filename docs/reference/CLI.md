@@ -4,14 +4,15 @@ owner: operator
 status: active
 audience: [user, operator, agent]
 source_of_truth_for: [command-line verbs, exit behavior]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
 # CLI reference
 
 Up: `docs/DOCS_README.md`. This file owns the command-line surface of
-`simpleharn.exe`. The model-row schema and the per-engine keys live in
+`simpleharn` (`simpleharn.exe` on Windows). The model-row schema and the
+per-engine keys live in
 `docs/reference/MODELS.md`.
 
 ## Run the harness

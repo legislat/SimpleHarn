@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, maintainer]
 source_of_truth_for: [release history]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: release
 ---
 
@@ -60,6 +60,9 @@ re-tagged.
   calculator on Linux (`llama-fit-params.exe` on Windows), so
   `engines.llama.fit_probe` finds the sibling tool instead of warning and
   leaving rows on the cost ladder.
+- The harness log sink no longer counts lock contention as a write failure.
+  The one-time write-failure warning and the `log_write_failures` count appear
+  only on serialization or `write_all` errors.
 
 ### Security
 
@@ -67,6 +70,8 @@ re-tagged.
   1.0.157, which fixes the raw-value advisories RUSTSEC-2026-0649 and
   RUSTSEC-2026-0650. It also moves pin-project-lite to 0.2.19, which
   replaces a yanked release.
+- The serde, serde_core, and serde_derive crates move to 1.0.230, past the
+  yanked 1.0.229 release.
 
 ## v1.6.0 - 2026-12-07
 

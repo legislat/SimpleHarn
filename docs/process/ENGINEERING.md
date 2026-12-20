@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor, agent]
 source_of_truth_for: [how code is written]
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release, quarterly
 ---
 
@@ -156,8 +156,9 @@ Install the gate toolchain once per Linux host:
 - Rust: `rustup toolchain install 1.98.1 1.88.0` (`1.98.1` is the pinned build
   toolchain, `1.88.0` the MSRV CI leg).
 - Node.js 24: `sudo apt-get install -y nodejs` (runs the doc and DOM checkers).
-- PowerShell 7: `sudo snap install powershell --classic` (runs the gate and release
-  scripts).
+- PowerShell 7: `sudo snap install powershell --classic` (runs
+  `scripts/gate.ps1` and the release scripts). The Linux primary gate uses
+  `./scripts/gate.sh`.
 - Tray libraries: `sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev`
   (tray build and runtime).
 - GitHub CLI: `sudo apt-get install -y gh` (CI and release checks).

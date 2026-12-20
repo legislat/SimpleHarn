@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [ModelConf schema, engine-specific model keys]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
@@ -402,7 +402,11 @@ the merge actually changed, not the emitted field count. Without `--apply`,
 the command only prints; it never touches the row or the profile file.
 `C:\Strata\terminal` stays the
 manual-launch home that the harness never reads on the serve path. The
-import CLI is the one sanctioned reader.
+import CLI is the one sanctioned reader. The profile keys `aliases` and
+`reasoning_budget_tokens` map to `strata_aliases` and
+`strata_reasoning_budget`. A non-string or blank entry in the `aliases`
+list refuses the import, and unknown nested `vision` keys stay reported as not
+mapped.
 
 ### Basalt engines
 
@@ -695,7 +699,7 @@ The import lane `simpleharn import xolotl <profile.json>` maps a manual
 profile to the `xolotl_*` row keys. The command accepts a UTF-8 profile with a
 byte-order mark. A `vision` block without `gpu` imports as `gpu=false`. A
 `--vision` token in `args` beside the vision block is refused by name. Unknown
-profile keys and nested `vision.*` keys are reported as not mapped.
+profile keys and unknown nested `vision.*` keys are reported as not mapped.
 `--apply <row.yaml>` requires an `xolotl` target row, preserves
 `xolotl_python`, `xolotl_launcher`, and `xolotl_profile_extra` byte-verbatim,
 and deletes stale `xolotl_*` keys. The profile's non-forced fork extras stay

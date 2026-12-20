@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [HTTP control API contract, error codes, memory provenance]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
@@ -51,6 +51,7 @@ it. `CONFIG.md` owns the category listener port matrix.
 | `POST /har/unload` | `{model}` \| `{category}` \| `{}` (all). Never both keys at once (`400`). The reply status is honest: `unloading` (counts `unloading`/`jobs_cancelled`; 200 is an acceptance, and the release lands on the job ledger), `cancelled` (only load jobs were cancelled, and nothing installed was freed; cancelling an in-flight unload is not this case, because its re-armed release is reported under `unloading`), or `nothing_unloaded`. Unloading a *loading* slot cancels that swap, and cleanup still completes. |
 | `POST /har/rescan` | `{}` catalog rescan. |
 | `POST /har/config/default` | `{category, model \| null}`. `model` is required. A string sets the default, stored as its canonical name, and `null` clears it. The change persists to the config file. |
+| `POST /har/config/idle` | `{category, idle_timeout_s}`. Sets the category's idle auto-unload threshold in seconds. `0` disables it. A write that lands persists to the config file and applies to the live sweep. `persisted` is `true` only when the published bytes read back and validate. A write that never lands changes nothing and answers `persisted: false` with the still-effective value. A missing, unknown, non-integer, or above-one-day value answers `400` before any write. |
 | `POST /har/config/logging` | `{enabled: bool}`. Toggles the verbose harness log. |
 | `POST /har/config/model` | `{model, category?, cpu?}`. Writes back to the model yaml. |
 
@@ -64,6 +65,15 @@ it remains the identity: request payloads, the yaml `category:` values, the
 `evictable_by` lists, and the engine-port plan keep the ids. The page
 renders the label in its tabs and pills. The rules and the 24-character cap
 live in `CONFIG.md` (the `categories` key).
+
+## Category idle field (`categories[].idle_timeout_s`)
+
+Every category row of `/har/status` and of the SSE `har_state` document
+carries the effective `idle_timeout_s`. The value is the runtime override from
+`POST /har/config/idle` when one exists, else the configured value. `0` means
+that the idle sweep never unloads the category. The page renders this value in
+the category tab's idle auto-unload control. The config key and the sweep
+behavior live in `CONFIG.md` (the `categories` key).
 
 ## Slot state field (`slots[].state`)
 

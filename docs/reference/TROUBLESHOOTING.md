@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [troubleshooting and failure diagnosis]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
@@ -49,6 +49,8 @@ section of `docs/reference/OPERATIONS.md`.
 - **Logs.** Logs live in `logs/` next to the exe. The harness streaming log
   is `logs/harness-<boot-epoch>.log`, and engine children keep
   `logs/<model>-<epoch>.log`. `GET /har/log` reads the in-memory ring. A
-  non-zero `log_write_failures` at `/har/status` means the file sink died,
-and this boot leaves an incomplete artifact. Roll sizes and retained file
-   counts are in the Log retention section of `docs/reference/OPERATIONS.md`.
+  non-zero `log_write_failures` at `/har/status` means the file sink failed on
+  serialization or `write_all`, and this boot leaves an incomplete artifact.
+  Lock contention skips the append without counting a failure or warning. Roll
+  sizes and retained file counts are in the Log retention section of
+  `docs/reference/OPERATIONS.md`.
