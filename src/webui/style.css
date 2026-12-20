@@ -534,7 +534,7 @@ table.sh-models :is(th, td):first-child:not(.sh-empty) { padding-left: 0; }
   margin-left: auto;
   display: inline-flex;
   gap: 0.35rem;
-  align-items: baseline;
+  align-items: center;
   white-space: nowrap;
 }
 .sh-idle {
@@ -546,6 +546,7 @@ table.sh-models :is(th, td):first-child:not(.sh-empty) { padding-left: 0; }
 .sh-idle input { margin: 0; }
 .sh-idle-wrap input[type="number"] {
   width: 3.4rem;
+  height: auto;
   margin: 0;
   padding: 0.1rem 0.35rem;
   font-size: 0.8rem;

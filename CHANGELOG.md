@@ -54,6 +54,8 @@ re-tagged.
 
 ### Fixed
 
+- The control page's idle auto-unload minute and second number fields use a
+  compact height, and the checkbox is vertically aligned with those fields.
 - The llama Fit probe now resolves the platform-native `llama-fit-params`
   calculator on Linux (`llama-fit-params.exe` on Windows), so
   `engines.llama.fit_probe` finds the sibling tool instead of warning and
