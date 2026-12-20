@@ -1,8 +1,9 @@
 //! The shared engine-config import skeleton (`simpleharn import strata
 //! <profile.json>`, `simpleharn import xolotl <profile.json>`,
-//! `simpleharn import llama <config.yaml>`, and
-//! `simpleharn import basalt <basalt_server_config.json>`; `--apply`): read a
-//! manual profile, flat launcher config, or Basalt v2 config through the shared
+//! `simpleharn import llama <config.yaml>`,
+//! `simpleharn import basalt <basalt_server_config.json>`, and
+//! `simpleharn import maya <config.json>`; `--apply`): read a manual profile,
+//! flat launcher config, Basalt v2 config, or Maya L1 config through the shared
 //! reader, map it to one structured field list, emit the row yaml the harness
 //! renders from, and — only under `--apply <row.yaml>` — merge that block into
 //! the live row. Each lane is the only sanctioned reader of its engine-side
@@ -21,6 +22,12 @@
 //! reader, maps the identity typed keys, drops `host`/`port` by name, filters
 //! `extra_args` through the existing llama policy door, and carries the row-only
 //! `cpu_offload` and `llama_server_exe` copy-forward lines in its header. The
+//! Maya lane reads the operator's L1 JSON config through the Maya adapter doors,
+//! emits the row envelope (`engine`, `serve_model`, `maya_config`, the
+//! `load_timeout` floor, and `maya_vision` when the config carries `vision`),
+//! reports the named vision conflict, never rewrites the config file, and
+//! preserves the row-only `maya_python`/`maya_cwd` lines and a valid existing
+//! `load_timeout` under `--apply`. The
 //! Basalt lane reads a v2 JSON config through the engine's version and comment
 //! rules, flattens `models[0]`, maps the typed model, slot, vision, and sampling
 //! legs, maps verified engine argv doors into `basalt_engine_args`, drops
@@ -109,6 +116,11 @@ struct ImportLane {
     refuse_vision_conflict: bool,
     /// The closed nested `vision` key set, in emitted token order.
     vision: &'static [VisionField],
+    /// Floor for an emitted `load_timeout`: `--apply` keeps an existing valid
+    /// row value at or above the floor byte-verbatim, and an absent,
+    /// below-floor, or invalid value takes the emitted floor. `None` leaves
+    /// other lanes' scheduling key untouched.
+    load_timeout_floor: Option<u64>,
 }
 
 impl ImportLane {
@@ -301,6 +313,7 @@ const STRATA_LANE: ImportLane = ImportLane {
     require_model_name: false,
     refuse_vision_conflict: false,
     vision: STRATA_VISION,
+    load_timeout_floor: None,
 };
 
 /// The xolotl lane: the strata dialect minus `uncensored`, plus the shim fork's
@@ -372,6 +385,7 @@ const XOLOTL_LANE: ImportLane = ImportLane {
     require_model_name: true,
     refuse_vision_conflict: true,
     vision: XOLOTL_VISION,
+    load_timeout_floor: None,
 };
 
 /// The llama typed row keys `--apply` owns and deletes when the import no
@@ -479,6 +493,7 @@ const LLAMA_LANE: ImportLane = ImportLane {
     require_model_name: false,
     refuse_vision_conflict: false,
     vision: &[],
+    load_timeout_floor: None,
 };
 
 /// The Basalt sampling and budget keys the `basalt_sampling` knob models, in
@@ -1540,6 +1555,35 @@ const BASALT_LANE: ImportLane = ImportLane {
     require_model_name: false,
     refuse_vision_conflict: false,
     vision: &[],
+    load_timeout_floor: None,
+};
+
+/// The Maya row-only keys the import never emits and `--apply` preserves
+/// byte-verbatim: the operator copies both lines from the row being replaced.
+/// The config's `exe` is the native engine binary, not `maya_python`.
+const MAYA_PRESERVE_KEYS: &[&str] = &["maya_python", "maya_cwd"];
+
+/// The Maya row keys `--apply` owns and deletes when the import no longer emits
+/// them: `maya_config` is always emitted, and `maya_vision` is deleted when the
+/// config omits its `vision` object. Unknown `maya_*` keys stay unrelated.
+const MAYA_REPLACE_KEYS: &[&str] = &["maya_config", "maya_vision"];
+
+/// The Maya lane: the L1 JSON config is externally referenced and never
+/// rewritten, so the import emits only the row envelope. The config-side doors
+/// come from the Maya adapter; `maya_python` and `maya_cwd` stay row-only, and
+/// the emitted `load_timeout` floor never lowers an existing valid row value.
+const MAYA_LANE: ImportLane = ImportLane {
+    engine: "maya",
+    mapped: &[],
+    harness_owned: &[],
+    launcher_only: &[],
+    preserve_keys: MAYA_PRESERVE_KEYS,
+    replace_keys: MAYA_REPLACE_KEYS,
+    stale_prefix: None,
+    require_model_name: true,
+    refuse_vision_conflict: false,
+    vision: &[],
+    load_timeout_floor: Some(crate::engine::maya::MAYA_MIN_LOAD_TIMEOUT_S),
 };
 
 const DROPPED_NOTE_DEFAULT: &str = "bind, port, key and log home are harness-forced";
@@ -1565,6 +1609,9 @@ struct ImportReport {
     serve_model_source: &'static str,
     /// The dropped-line reason sentence for this lane.
     dropped_note: &'static str,
+    /// A named conflict warning that stdout prints beside the fields; `--apply`
+    /// merges the emitted keys and leaves the warning as guidance only.
+    conflict: Option<String>,
 }
 
 /// Reads one JSON profile through the shared reader: a BOM is ignored, the same
@@ -1997,6 +2044,7 @@ fn import_profile(lane: &ImportLane, profile_path: &Path) -> Result<ImportReport
         serve_model_absent,
         serve_model_source: "model_name",
         dropped_note: DROPPED_NOTE_DEFAULT,
+        conflict: None,
     })
 }
 
@@ -2125,6 +2173,7 @@ fn llama_import(config_path: &Path) -> Result<ImportReport, String> {
         serve_model_absent: false,
         serve_model_source: "model_name",
         dropped_note: DROPPED_NOTE_DEFAULT,
+        conflict: None,
     })
 }
 
@@ -3037,6 +3086,7 @@ fn basalt_import(config_path: &Path) -> Result<ImportReport, String> {
         serve_model_absent,
         serve_model_source: "alias",
         dropped_note: DROPPED_NOTE_BASALT,
+        conflict: None,
     })
 }
 
@@ -3088,6 +3138,268 @@ pub fn basalt_yaml(config_path: &Path) -> Result<String, String> {
     ))
 }
 
+/// The Maya vision conflict sentence printed beside an emitted overlay when the
+/// unchanged L1 config still carries its own `vision` object.
+const MAYA_VISION_CONFLICT: &str =
+    "maya_vision conflicts with the config's own vision object: remove one; harness refuses silent precedence";
+
+/// The Maya adapter refusal in its engine voice.
+fn maya_refusal(error: crate::engine::maya::MayaRowError) -> String {
+    error.into_engine_error().to_string()
+}
+
+/// The words the Maya overlay door accepts for `gpu`, in refusal voice; the
+/// import validates config-side `vision.gpu` against the same word table and
+/// never normalizes an unknown value silently to false.
+const MAYA_VISION_GPU_WORDS: &str = "true, false, 1, 0, yes, no, on, off";
+
+/// Reads config-side `vision.gpu`: absent defaults on, boolean true/false
+/// carries its value, and a string must be one of the overlay GPU words
+/// (trimmed, ASCII case-insensitive). Any other value refuses naming
+/// `vision.gpu` and the accepted words.
+fn maya_vision_gpu(
+    model: &crate::model::ModelEntry,
+    vision: &serde_json::Map<String, serde_json::Value>,
+) -> Result<bool, String> {
+    match vision.get("gpu") {
+        None => Ok(true),
+        Some(serde_json::Value::Bool(on)) => Ok(*on),
+        Some(serde_json::Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Ok(true),
+            "false" | "0" | "no" | "off" => Ok(false),
+            _ => Err(maya_refusal(crate::engine::maya::MayaRowError::Bad {
+                model: model.name.clone(),
+                key: "vision.gpu".to_string(),
+                reason: format!("must be one of {MAYA_VISION_GPU_WORDS}: {text}"),
+            })),
+        },
+        Some(_) => Err(maya_refusal(crate::engine::maya::MayaRowError::Bad {
+            model: model.name.clone(),
+            key: "vision.gpu".to_string(),
+            reason: format!("must be a boolean or one of {MAYA_VISION_GPU_WORDS}"),
+        })),
+    }
+}
+
+/// Reads the config's BOM/UTF-8/JSON/object preview. `validate_row` owns the
+/// refusal voice for a bad config; the preview supplies the model id and vision
+/// block only after that door accepts the file.
+fn maya_config_preview(config_path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let bytes = std::fs::read(config_path).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let text = text.trim_start_matches('\u{feff}');
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    value.as_object().cloned()
+}
+
+/// One probe row for the Maya adapter's config-side doors. The probe carries
+/// existing harness paths only to pass the row-only key doors; it never becomes
+/// emitted row data.
+fn maya_probe_model(
+    alias: &str,
+    config_path: &Path,
+    name: &str,
+) -> Result<crate::model::ModelEntry, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot resolve the import probe executable: {error}"))?;
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot resolve the import probe working directory: {error}"))?;
+    let mut keys = BTreeMap::new();
+    keys.insert("engine".to_string(), "maya".to_string());
+    keys.insert("serve_model".to_string(), alias.to_string());
+    keys.insert(
+        "maya_python".to_string(),
+        exe.to_string_lossy().into_owned(),
+    );
+    keys.insert("maya_cwd".to_string(), cwd.to_string_lossy().into_owned());
+    keys.insert(
+        "maya_config".to_string(),
+        config_path.to_string_lossy().into_owned(),
+    );
+    keys.insert(
+        "load_timeout".to_string(),
+        crate::engine::maya::MAYA_MIN_LOAD_TIMEOUT_S.to_string(),
+    );
+    keys.insert("cost".to_string(), "greedy".to_string());
+    crate::model::ModelEntry::from_flat(&keys, name).map_err(|error| error.to_string())
+}
+
+/// Derives the `maya_vision` overlay from the config-side object: the closed
+/// key set in its contract order, config-side `gpu` validated against the
+/// overlay word table (absent defaults on, boolean or accepted word maps to
+/// `true`/`false`, unknown values refuse by name), and the adapter's own
+/// overlay door judging the line.
+fn maya_vision_line(
+    model: &crate::model::ModelEntry,
+    vision: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let mut tokens = Vec::new();
+    for key in ["exe", "mmproj", "model"] {
+        let raw = vision
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                maya_refusal(crate::engine::maya::MayaRowError::Bad {
+                    model: model.name.clone(),
+                    key: key.to_string(),
+                    reason: "must be a non-empty string".to_string(),
+                })
+            })?;
+        if raw.chars().any(char::is_whitespace) {
+            return Err(maya_refusal(crate::engine::maya::MayaRowError::Bad {
+                model: model.name.clone(),
+                key: format!("maya_vision.{key}"),
+                reason: format!(
+                    "path contains whitespace and cannot ride the k=v overlay token dialect: {raw}"
+                ),
+            }));
+        }
+        tokens.push(format!("{key}={raw}"));
+    }
+    let on = maya_vision_gpu(model, vision)?;
+    tokens.push(format!("gpu={on}"));
+    let line = tokens.join(" ");
+    crate::engine::maya::vision_overlay(model, &line).map_err(maya_refusal)?;
+    Ok(line)
+}
+
+/// Reads one Maya L1 config into the shared [`ImportReport`] field list: the
+/// config-side doors run through [`crate::engine::maya::validate_row`] on a
+/// probe row without an overlay, the overlay dialect runs through
+/// [`crate::engine::maya::vision_overlay`], and the config remains external.
+fn maya_import(config_path: &Path) -> Result<ImportReport, String> {
+    let preview = maya_config_preview(config_path);
+    let file_stem = config_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("maya-config");
+    let alias_hint = preview
+        .as_ref()
+        .and_then(|config| config.get("model_name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let probe_alias = alias_hint.as_deref().unwrap_or(file_stem);
+    let probe = maya_probe_model(probe_alias, config_path, probe_alias)?;
+    crate::engine::maya::validate_row(&probe).map_err(maya_refusal)?;
+    let config = match preview {
+        Some(config) => config,
+        None => maya_config_preview(config_path).ok_or_else(|| {
+            format!(
+                "engine `maya` rejected model `{file_stem}`: `maya_config`: must hold a readable JSON object"
+            )
+        })?,
+    };
+    let alias = config
+        .get("model_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            maya_refusal(crate::engine::maya::MayaRowError::Bad {
+                model: file_stem.to_string(),
+                key: "model_name".to_string(),
+                reason: "must be a non-empty string".to_string(),
+            })
+        })?
+        .to_string();
+    let mut fields: Vec<(String, String)> = vec![
+        ("engine".to_string(), "maya".to_string()),
+        ("serve_model".to_string(), alias.clone()),
+        (
+            "maya_config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+        ),
+        (
+            "load_timeout".to_string(),
+            crate::engine::maya::MAYA_MIN_LOAD_TIMEOUT_S.to_string(),
+        ),
+    ];
+    let mut unmapped: Vec<String> = Vec::new();
+    let conflict = if let Some(vision) = config.get("vision") {
+        let vision_object = vision.as_object().ok_or_else(|| {
+            maya_refusal(crate::engine::maya::MayaRowError::Bad {
+                model: alias.clone(),
+                key: "vision".to_string(),
+                reason: "must be an object".to_string(),
+            })
+        })?;
+        for key in vision_object.keys() {
+            if !matches!(key.as_str(), "exe" | "mmproj" | "model" | "gpu") {
+                unmapped.push(format!(
+                    "vision.{key} (not in the maya_vision overlay closed set exe, mmproj, model, gpu)"
+                ));
+            }
+        }
+        let line = maya_vision_line(&probe, vision_object)?;
+        fields.push(("maya_vision".to_string(), line));
+        Some(MAYA_VISION_CONFLICT.to_string())
+    } else {
+        None
+    };
+    Ok(ImportReport {
+        fields,
+        dropped: Vec::new(),
+        unmapped,
+        serve_model_absent: false,
+        serve_model_source: "model_name",
+        dropped_note: DROPPED_NOTE_DEFAULT,
+        conflict,
+    })
+}
+
+/// The Maya lane's guidance header: the migration command, the external L1
+/// statement, the row-only copy-forward lines, the timeout floor, and the
+/// vision-conflict alternative.
+fn maya_header(config_path: &Path) -> String {
+    format!(
+        "# maya template row rendered by `simpleharn import maya {}`.\n\
+         # The harness keeps the operator's JSON config as the L1 input: it reads,\n\
+         # validates, scrubs, and stages a copy at every load. Import never rewrites\n\
+         # the config file. Copy the scheduling keys (`category`, `vram_gb`, `cost`,\n\
+         # `load_timeout`, `launch_only_with_at_least_vram_free`, `min_turn`) and `name`\n\
+         # from the row you are replacing; `serve_model` rides the config's `model_name`\n\
+         # and must match it. Copy `maya_python:` and `maya_cwd:` from the row you are\n\
+         # replacing; they are required row-only keys, never config fields, and `--apply`\n\
+         # preserves them byte-verbatim. The config's `exe` is the native engine binary,\n\
+         # not the Python interpreter. `load_timeout` is emitted at the 300 second floor;\n\
+         # `--apply` keeps an existing valid value at or above 300 seconds and fills an\n\
+         # absent, below-floor, or invalid value with the floor.\n\
+         # A config `vision` block emits a `maya_vision` overlay and a named conflict:\n\
+         # the config-side `vision` object and the row overlay are alternatives, so\n\
+         # remove one before load.\n",
+        config_path.display()
+    )
+}
+
+/// Renders the row yaml for one Maya L1 config file (emit-only: stdout bytes,
+/// nothing written anywhere, and the config file is never rewritten).
+///
+/// # Arguments
+///
+/// * `config_path` - the operator's absolute Maya JSON config to read.
+///
+/// # Returns
+///
+/// The yaml envelope text (with its guidance comments), or the refusal sentence
+/// naming what made the config unusable as an import source.
+///
+/// # Errors
+///
+/// Unreadable or relative config, non-UTF-8 or non-JSON config, a non-object
+/// config, a bad config-side door, an invalid overlay gpu or path token, or a
+/// config vision object whose overlay cannot reproduce its paths.
+pub fn maya_yaml(config_path: &Path) -> Result<String, String> {
+    Ok(render_yaml(
+        &maya_header(config_path),
+        &maya_import(config_path)?,
+    ))
+}
+
 /// Renders the shared stdout document: the lane's guidance header, the field
 /// block (with the `serve_model` guidance line right after `engine` when the
 /// profile cannot carry one), then the honesty notes. The `--apply` path never
@@ -3110,6 +3422,9 @@ fn render_yaml(header: &str, import: &ImportReport) -> String {
             import.dropped_note,
             import.dropped.join(", ")
         ));
+    }
+    if let Some(conflict) = &import.conflict {
+        out.push_str(&format!("# conflict: {conflict}\n"));
     }
     if !import.unmapped.is_empty() {
         out.push_str(&format!("# not mapped: {}\n", import.unmapped.join(", ")));
@@ -3386,6 +3701,38 @@ pub fn apply_basalt_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutc
     apply_import(&BASALT_LANE, &import, row_path)
 }
 
+/// Merges the emitted Maya envelope into the live row file
+/// (`simpleharn import maya <config.json> --apply <row.yaml>`).
+///
+/// The merge contract:
+///
+/// - preserved byte-verbatim or in place: `maya_python`, `maya_cwd`, an
+///   existing valid `load_timeout` of 300 seconds or more, scheduling keys,
+///   and every unrelated line including comments, blank lines, inline notes,
+///   and key order;
+/// - replaced or added: `engine`, `serve_model`, `maya_config`, the emitted
+///   `load_timeout` floor when the row lacks a valid value, and `maya_vision`
+///   when the config carries a `vision` object;
+/// - deleted: stale Maya-owned keys named in [`MAYA_REPLACE_KEYS`] that the
+///   import does not emit (`maya_vision` when the config omits `vision`);
+///   unknown keys outside that named list stay unrelated;
+/// - refused, with a named reason and no partial write: unreadable or invalid
+///   config, a bad Maya config-side door, a target the scan reader would not
+///   publish, an empty target, or a target that is not a Maya row.
+///
+/// The config file at `config_path` is never opened for writing, staged, or
+/// rewritten by this merge. The write goes through the write-back module's
+/// gate: one temp and rename publish, revalidated after write.
+///
+/// # Errors
+///
+/// The refusal sentence naming what refused the merge. On every refusal the
+/// target's bytes are exactly what they were.
+pub fn apply_maya_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
+    let import = maya_import(config_path)?;
+    apply_import(&MAYA_LANE, &import, row_path)
+}
+
 /// Shared row merge used by every lane: `lane` names the target engine, the
 /// preserved row keys and the stale-key rule; `import` carries the emitted
 /// fields and the absent-`serve_model` flag.
@@ -3435,8 +3782,16 @@ fn apply_import(
         }
     }
     let emitted: BTreeSet<&str> = import.fields.iter().map(|(key, _)| key.as_str()).collect();
+    let load_timeout_kept = lane.load_timeout_floor.is_some_and(|floor| {
+        map.get("load_timeout")
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .is_some_and(|seconds| seconds >= floor)
+    });
     let mut text = original.clone();
     for (key, value) in &import.fields {
+        if key == "load_timeout" && load_timeout_kept {
+            continue;
+        }
         text = writeback::set_key_in_text(&text, key, Some(value.as_str()))
             .map_err(|e| format!("cannot merge `{key}` into target row {target}: {e}"))?;
     }
@@ -3462,7 +3817,10 @@ fn apply_import(
     let changed = import
         .fields
         .iter()
-        .filter(|(key, value)| map.get(key.as_str()).map(String::as_str) != Some(value.as_str()))
+        .filter(|(key, value)| {
+            !(key == "load_timeout" && load_timeout_kept)
+                && map.get(key.as_str()).map(String::as_str) != Some(value.as_str())
+        })
         .count();
     Ok(ApplyOutcome {
         changed,
@@ -8554,6 +8912,1410 @@ strata_uncensored: false
         assert!(
             errors.iter().any(|error| error.contains("declared twice")),
             "duplicate door drift must fail parity: {errors:#?}"
+        );
+    }
+
+    fn maya_base_config(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
+        let tokenizer = dir.join("tokenizer");
+        std::fs::create_dir_all(&tokenizer).expect("tokenizer dir");
+        std::fs::write(tokenizer.join("vocab.json"), b"{}").expect("vocab");
+        std::fs::write(dir.join("maya.exe"), b"e").expect("engine");
+        std::fs::write(dir.join("python.exe"), b"p").expect("python probe");
+        serde_json::json!({
+            "exe": dir.join("maya.exe").to_string_lossy().into_owned(),
+            "args": ["--glm-pack", "pack", "--max-context", "131072"],
+            "cwd": dir.to_string_lossy().into_owned(),
+            "tokenizer": tokenizer.to_string_lossy().into_owned(),
+            "model_name": "maya-test",
+            "gpu": [0],
+            "log": dir.join("maya.log").to_string_lossy().into_owned(),
+        })
+        .as_object()
+        .cloned()
+        .expect("object fixture")
+    }
+
+    fn maya_write_config(
+        dir: &Path,
+        config: &serde_json::Map<String, serde_json::Value>,
+    ) -> std::path::PathBuf {
+        let path = dir.join("maya.json");
+        std::fs::write(
+            &path,
+            serde_json::to_string(&serde_json::Value::Object(config.clone())).expect("json"),
+        )
+        .expect("config");
+        path
+    }
+
+    fn maya_vision_assets(dir: &Path) -> (serde_json::Value, [std::path::PathBuf; 3]) {
+        let files = [
+            dir.join("maya-vision.exe"),
+            dir.join("mmproj.gguf"),
+            dir.join("vision.gguf"),
+        ];
+        for file in &files {
+            std::fs::write(file, b"v").expect("vision asset");
+        }
+        (
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": true,
+            }),
+            files,
+        )
+    }
+
+    fn maya_refusal_case(
+        dir: &Path,
+        config: &serde_json::Map<String, serde_json::Value>,
+        needles: &[&str],
+    ) {
+        let path = maya_write_config(dir, config);
+        let before = std::fs::read(&path).expect("config bytes");
+        let error = maya_yaml(&path).expect_err("config must refuse");
+        for needle in needles {
+            assert!(
+                error.contains(needle),
+                "expected `{needle}` in import refusal: {error}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("config bytes"),
+            before,
+            "refusal rewrote the config file"
+        );
+        let row = dir.join("refusal-row.yaml");
+        let row_body = "# keep\nname: maya-test\nengine: maya\nload_timeout: 900\n";
+        std::fs::write(&row, row_body).expect("row");
+        let error = apply_maya_row(&path, &row).expect_err("apply must refuse");
+        for needle in needles {
+            assert!(
+                error.contains(needle),
+                "expected `{needle}` in apply refusal: {error}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("row"),
+            row_body,
+            "apply refusal changed row bytes"
+        );
+        let _ = std::fs::remove_file(&row);
+        assert!(
+            publish_residues(dir).is_empty(),
+            "refusal left temp or backup residues"
+        );
+    }
+
+    fn maya_validate_emitted(
+        dir: &Path,
+        map: &BTreeMap<String, String>,
+        alias: &str,
+        with_overlay: bool,
+    ) -> Result<(), String> {
+        let mut row = map.clone();
+        row.insert(
+            "maya_python".to_string(),
+            dir.join("python.exe").to_string_lossy().into_owned(),
+        );
+        row.insert("maya_cwd".to_string(), dir.to_string_lossy().into_owned());
+        row.entry("cost".to_string())
+            .or_insert_with(|| "greedy".to_string());
+        if !with_overlay {
+            row.remove("maya_vision");
+        }
+        let entry =
+            crate::model::ModelEntry::from_flat(&row, alias).map_err(|error| error.to_string())?;
+        crate::engine::maya::validate_row(&entry)
+            .map(|_| ())
+            .map_err(|error| error.into_engine_error().to_string())
+    }
+
+    #[test]
+    fn maya_config_emits_envelope_vision_conflict_and_load_timeout_floor() {
+        let dir = crate::testutil::temp_dir("import-maya-emit");
+        let mut config = maya_base_config(&dir);
+        let (vision, files) = maya_vision_assets(&dir);
+        config.insert("vision".to_string(), vision);
+        config.insert(
+            "env".to_string(),
+            serde_json::json!({"HY4_DENSE_MAX": "8192", "SOME_FUTURE_SETTING": 1}),
+        );
+        let config_path = maya_write_config(&dir, &config);
+        let before = std::fs::read(&config_path).expect("config bytes");
+        let config_mtime = std::fs::metadata(&config_path)
+            .expect("config metadata")
+            .modified()
+            .ok();
+        let yaml = maya_yaml(&config_path).expect("maya config imports");
+        assert!(
+            yaml.starts_with(&format!(
+                "# maya template row rendered by `simpleharn import maya {}`.\n",
+                config_path.display()
+            )),
+            "header wrong: {yaml}"
+        );
+        assert!(yaml.contains("engine: maya\n"), "{yaml}");
+        assert!(yaml.contains("serve_model: maya-test\n"), "{yaml}");
+        assert!(
+            yaml.contains(&format!("maya_config: {}\n", config_path.display())),
+            "{yaml}"
+        );
+        assert!(yaml.contains("load_timeout: 300\n"), "{yaml}");
+        let overlay = format!(
+            "maya_vision: exe={} mmproj={} model={} gpu=true\n",
+            files[0].display(),
+            files[1].display(),
+            files[2].display()
+        );
+        assert!(yaml.contains(&overlay), "overlay missing: {yaml}");
+        assert!(
+            yaml.contains(
+                "# conflict: maya_vision conflicts with the config's own vision object: \
+                 remove one; harness refuses silent precedence\n"
+            ),
+            "named conflict warning missing: {yaml}"
+        );
+        assert!(
+            yaml.contains("Copy `maya_python:` and `maya_cwd:`"),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("native engine binary"),
+            "header must say exe is not the interpreter: {yaml}"
+        );
+        assert!(
+            !yaml.lines().any(|line| line.starts_with("maya_python:")),
+            "maya_python must stay row-only guidance: {yaml}"
+        );
+        assert!(
+            !yaml.lines().any(|line| line.starts_with("maya_cwd:")),
+            "maya_cwd must stay row-only guidance: {yaml}"
+        );
+        let (map, problems) = parse_flat_yaml(&yaml);
+        assert!(
+            problems.is_empty(),
+            "emitted envelope must scan clean: {problems:?}"
+        );
+        assert_eq!(map.len(), 5, "envelope keys only: {map:?}");
+        for key in [
+            "engine",
+            "serve_model",
+            "maya_config",
+            "load_timeout",
+            "maya_vision",
+        ] {
+            assert!(
+                map.contains_key(key),
+                "missing envelope key `{key}`: {map:?}"
+            );
+        }
+        assert_eq!(map.get("load_timeout").map(String::as_str), Some("300"));
+        assert_eq!(
+            std::fs::read(&config_path).expect("config bytes"),
+            before,
+            "emit rewrote the L1 config file"
+        );
+        assert_eq!(
+            std::fs::metadata(&config_path)
+                .expect("config metadata")
+                .modified()
+                .ok(),
+            config_mtime,
+            "emit touched the L1 config mtime"
+        );
+        assert!(publish_residues(&dir).is_empty());
+        maya_validate_emitted(&dir, &map, "maya-test", false)
+            .expect("config-side doors pass without the overlay");
+        let conflict = maya_validate_emitted(&dir, &map, "maya-test", true)
+            .expect_err("unchanged config vision conflicts with emitted overlay");
+        assert!(
+            conflict.contains("maya_vision") && conflict.contains("precedence"),
+            "emitted overlay must conflict through the Maya door: {conflict}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_config_without_vision_emits_no_overlay_or_conflict() {
+        let dir = crate::testutil::temp_dir("import-maya-no-vision");
+        let config_path = maya_write_config(&dir, &maya_base_config(&dir));
+        let yaml = maya_yaml(&config_path).expect("maya config imports");
+        assert!(yaml.contains("load_timeout: 300\n"), "{yaml}");
+        assert!(
+            !yaml.lines().any(|line| line.starts_with("maya_vision:")),
+            "no vision block means no overlay: {yaml}"
+        );
+        assert!(
+            !yaml.contains("# conflict:"),
+            "no conflict without vision: {yaml}"
+        );
+        let (map, problems) = parse_flat_yaml(&yaml);
+        assert!(problems.is_empty());
+        assert_eq!(map.len(), 4, "envelope without vision: {map:?}");
+        assert!(!map.contains_key("maya_vision"));
+        maya_validate_emitted(&dir, &map, "maya-test", false)
+            .expect("emitted envelope validates through the Maya door");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_config_env_follows_adapter_truth_and_refuses_bad_entries() {
+        let dir = crate::testutil::temp_dir("import-maya-env");
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "env".to_string(),
+            serde_json::json!({
+                "HY4_DENSE_MAX": "8192",
+                "DS4_KEEP_THINKING": 1,
+                "STRATA_GLM_CPU_LANE": true,
+                "SOME_FUTURE_SETTING": "1",
+            }),
+        );
+        let path = maya_write_config(&dir, &config);
+        let before = std::fs::read(&path).expect("config bytes");
+        let yaml = maya_yaml(&path).expect("legal arbitrary env names pass");
+        for leaked in [
+            "HY4_DENSE_MAX",
+            "DS4_KEEP_THINKING",
+            "STRATA_GLM_CPU_LANE",
+            "SOME_FUTURE_SETTING",
+            "8192",
+        ] {
+            assert!(
+                !yaml.contains(leaked),
+                "config env value or name leaked to stdout: {yaml}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).expect("config bytes"), before);
+
+        let mut config = maya_base_config(&dir);
+        config.insert("env".to_string(), serde_json::json!("PATH=x"));
+        maya_refusal_case(
+            &dir,
+            &config,
+            &["env", "must be an object of NAME=value settings"],
+        );
+
+        for name in ["", "A=B", "A\u{0}B"] {
+            let mut config = maya_base_config(&dir);
+            config.insert("env".to_string(), serde_json::json!({name: "x"}));
+            maya_refusal_case(&dir, &config, &["env", "legal environment name"]);
+        }
+        for name in [
+            "PATH",
+            "cuda_visible_devices",
+            "PYTHONPATH",
+            "VIRTUAL_ENV",
+            "TMPDIR",
+            "LD_PRELOAD",
+            "LD_AUDIT",
+        ] {
+            let mut config = maya_base_config(&dir);
+            config.insert("env".to_string(), serde_json::json!({name: "x"}));
+            maya_refusal_case(&dir, &config, &[&format!("env.{name}"), "harness-owned"]);
+        }
+        let mut config = maya_base_config(&dir);
+        config.insert("env".to_string(), serde_json::json!({"OK": "x\u{0}y"}));
+        maya_refusal_case(&dir, &config, &["env.OK", "NUL"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "env".to_string(),
+            serde_json::json!({"HY4_DENSE_MAX": {"nested": true}}),
+        );
+        maya_refusal_case(
+            &dir,
+            &config,
+            &["env.HY4_DENSE_MAX", "must be a string, number or boolean"],
+        );
+        let mut config = maya_base_config(&dir);
+        config.insert("env".to_string(), serde_json::json!({"LIST": [1, 2]}));
+        maya_refusal_case(
+            &dir,
+            &config,
+            &["env.LIST", "must be a string, number or boolean"],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_config_refuses_bad_config_and_shape_doors_with_named_reasons() {
+        let dir = crate::testutil::temp_dir("import-maya-doors");
+        let missing = dir.join("missing.json");
+        let error = maya_yaml(&missing).expect_err("missing config refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("is not an existing path"),
+            "{error}"
+        );
+        let relative = Path::new("relative-maya.json");
+        let error = maya_yaml(relative).expect_err("relative config refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("must be an absolute path"),
+            "{error}"
+        );
+        let directory = dir.join("config-dir");
+        std::fs::create_dir(&directory).expect("config dir");
+        let error = maya_yaml(&directory).expect_err("directory config refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("is not a file"),
+            "{error}"
+        );
+        let path = dir.join("bad-bytes.json");
+        std::fs::write(&path, [0xff, 0xfe]).expect("bad bytes");
+        let error = maya_yaml(&path).expect_err("non UTF-8 config refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("is not UTF-8 JSON"),
+            "{error}"
+        );
+        let path = dir.join("bad-json.json");
+        std::fs::write(&path, "{").expect("bad json");
+        let error = maya_yaml(&path).expect_err("malformed JSON refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("is not JSON"),
+            "{error}"
+        );
+        let path = dir.join("array.json");
+        std::fs::write(&path, "[]").expect("array json");
+        let error = maya_yaml(&path).expect_err("non-object config refuses");
+        assert!(
+            error.contains("maya_config") && error.contains("must hold a JSON object"),
+            "{error}"
+        );
+        let bom = dir.join("bom.json");
+        let bom_config = maya_base_config(&dir);
+        std::fs::write(
+            &bom,
+            format!(
+                "\u{feff}{}",
+                serde_json::to_string(&serde_json::Value::Object(bom_config.clone()))
+                    .expect("json")
+            ),
+        )
+        .expect("bom config");
+        let yaml = maya_yaml(&bom).expect("BOM config imports");
+        assert!(yaml.contains("serve_model: maya-test\n"), "{yaml}");
+
+        let mut config = maya_base_config(&dir);
+        config.remove("model_name");
+        maya_refusal_case(&dir, &config, &["model_name", "must be a non-empty string"]);
+        let mut config = maya_base_config(&dir);
+        config.insert("model_name".to_string(), serde_json::json!(7));
+        maya_refusal_case(&dir, &config, &["model_name", "must be a non-empty string"]);
+        let mut config = maya_base_config(&dir);
+        config.insert("model_name".to_string(), serde_json::json!(" "));
+        maya_refusal_case(&dir, &config, &["model_name", "must be a non-empty string"]);
+
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "exe".to_string(),
+            serde_json::json!(dir.join("absent.exe").to_string_lossy().into_owned()),
+        );
+        maya_refusal_case(&dir, &config, &["exe", "is not an existing path"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "cwd".to_string(),
+            serde_json::json!(dir.join("maya.exe").to_string_lossy().into_owned()),
+        );
+        maya_refusal_case(&dir, &config, &["cwd", "is not an existing directory"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "tokenizer".to_string(),
+            serde_json::json!(dir.join("absent-tokenizer").to_string_lossy().into_owned()),
+        );
+        maya_refusal_case(&dir, &config, &["tokenizer", "is not an existing path"]);
+        let empty_tokenizer = dir.join("tokenizer-empty");
+        std::fs::create_dir_all(&empty_tokenizer).expect("empty tokenizer");
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "tokenizer".to_string(),
+            serde_json::json!(empty_tokenizer.to_string_lossy().into_owned()),
+        );
+        maya_refusal_case(&dir, &config, &["tokenizer", "vocab.json"]);
+
+        let mut config = maya_base_config(&dir);
+        config.insert("args".to_string(), serde_json::json!({"not": "a list"}));
+        maya_refusal_case(&dir, &config, &["args", "must be a list of string tokens"]);
+        let mut config = maya_base_config(&dir);
+        config.insert("args".to_string(), serde_json::json!(["ok", 7]));
+        maya_refusal_case(&dir, &config, &["args", "must be a list of string tokens"]);
+        let mut config = maya_base_config(&dir);
+        config.remove("args");
+        let path = maya_write_config(&dir, &config);
+        assert!(maya_yaml(&path).is_ok(), "absent args is legal Maya");
+
+        let mut config = maya_base_config(&dir);
+        config.insert("log".to_string(), serde_json::json!("relative.log"));
+        maya_refusal_case(&dir, &config, &["log", "must be an absolute path"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "log".to_string(),
+            serde_json::json!(dir
+                .join("no-parent")
+                .join("maya.log")
+                .to_string_lossy()
+                .into_owned()),
+        );
+        maya_refusal_case(&dir, &config, &["log", "is not an existing path"]);
+
+        let mut config = maya_base_config(&dir);
+        config.insert("gpu".to_string(), serde_json::json!([]));
+        maya_refusal_case(&dir, &config, &["gpu", "the list is empty"]);
+        let mut config = maya_base_config(&dir);
+        config.insert("gpu".to_string(), serde_json::json!([0, "1"]));
+        maya_refusal_case(
+            &dir,
+            &config,
+            &["gpu", "every entry must be a non-negative whole GPU index"],
+        );
+        for bad_gpu in [serde_json::json!(-1), serde_json::json!(true)] {
+            let mut config = maya_base_config(&dir);
+            config.insert("gpu".to_string(), bad_gpu);
+            maya_refusal_case(
+                &dir,
+                &config,
+                &[
+                    "gpu",
+                    "must be a non-negative whole GPU index or a list of them",
+                ],
+            );
+        }
+
+        let mut config = maya_base_config(&dir);
+        config.insert("vision".to_string(), serde_json::json!("not-an-object"));
+        maya_refusal_case(&dir, &config, &["vision", "must be an object"]);
+        let (vision, files) = maya_vision_assets(&dir);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": dir.join("absent-mmproj.gguf").to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+            }),
+        );
+        maya_refusal_case(&dir, &config, &["vision.mmproj", "is not an existing path"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "mmproj": vision["mmproj"],
+                "model": vision["model"],
+            }),
+        );
+        maya_refusal_case(&dir, &config, &["exe", "must be a non-empty string"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": "relative-vision.exe",
+                "mmproj": vision["mmproj"],
+                "model": vision["model"],
+            }),
+        );
+        maya_refusal_case(&dir, &config, &["vision.exe", "must be an absolute path"]);
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": {"bad": true},
+            }),
+        );
+        maya_refusal_case(&dir, &config, &["vision.gpu", "must be a boolean or"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_config_vision_emits_overlay_and_refuses_malformed_overlay_rules() {
+        let dir = crate::testutil::temp_dir("import-maya-vision");
+        let (vision, files) = maya_vision_assets(&dir);
+        let mut config = maya_base_config(&dir);
+        config.insert("vision".to_string(), vision.clone());
+        let path = maya_write_config(&dir, &config);
+        let yaml = maya_yaml(&path).expect("vision config imports");
+        let expected = format!(
+            "maya_vision: exe={} mmproj={} model={} gpu=true\n",
+            files[0].display(),
+            files[1].display(),
+            files[2].display()
+        );
+        assert!(yaml.contains(&expected), "{yaml}");
+        assert!(
+            yaml.contains(
+                "# conflict: maya_vision conflicts with the config's own vision object: \
+                 remove one; harness refuses silent precedence\n"
+            ),
+            "{yaml}"
+        );
+
+        let mut config_off = maya_base_config(&dir);
+        config_off.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": false,
+            }),
+        );
+        let path_off = maya_write_config(&dir, &config_off);
+        let yaml_off = maya_yaml(&path_off).expect("gpu false imports");
+        assert!(
+            yaml_off.contains(&format!(
+                "maya_vision: exe={} mmproj={} model={} gpu=false\n",
+                files[0].display(),
+                files[1].display(),
+                files[2].display()
+            )),
+            "{yaml_off}"
+        );
+
+        let mut config_absent_gpu = maya_base_config(&dir);
+        config_absent_gpu.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+            }),
+        );
+        let path_absent = maya_write_config(&dir, &config_absent_gpu);
+        let yaml_absent = maya_yaml(&path_absent).expect("absent gpu imports");
+        assert!(
+            yaml_absent.contains(&format!(
+                "maya_vision: exe={} mmproj={} model={} gpu=true\n",
+                files[0].display(),
+                files[1].display(),
+                files[2].display()
+            )),
+            "absent config gpu follows the overlay default on: {yaml_absent}"
+        );
+
+        let mut config_truthy = maya_base_config(&dir);
+        config_truthy.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": "on",
+            }),
+        );
+        let path_truthy = maya_write_config(&dir, &config_truthy);
+        let yaml_truthy = maya_yaml(&path_truthy).expect("truthy string gpu imports");
+        assert!(yaml_truthy.contains("gpu=true\n"), "{yaml_truthy}");
+
+        let mut config_extra = maya_base_config(&dir);
+        config_extra.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": true,
+                "threads": 8,
+            }),
+        );
+        let path_extra = maya_write_config(&dir, &config_extra);
+        let yaml_extra = maya_yaml(&path_extra).expect("extra vision key reports unmapped");
+        assert!(
+            yaml_extra.contains(
+                "# not mapped: vision.threads (not in the maya_vision overlay closed set exe, mmproj, model, gpu)\n"
+            ),
+            "{yaml_extra}"
+        );
+        assert!(!yaml_extra.contains("threads=8"), "{yaml_extra}");
+
+        let spaced = dir.join("mmproj space.gguf");
+        std::fs::write(&spaced, b"v").expect("spaced asset");
+        let mut config_spaced = maya_base_config(&dir);
+        config_spaced.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": spaced.to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": true,
+            }),
+        );
+        maya_refusal_case(
+            &dir,
+            &config_spaced,
+            &["maya_vision.mmproj", "whitespace", "token dialect"],
+        );
+        let mut config_bad_gpu = maya_base_config(&dir);
+        config_bad_gpu.insert(
+            "vision".to_string(),
+            serde_json::json!({
+                "exe": files[0].to_string_lossy().into_owned(),
+                "mmproj": files[1].to_string_lossy().into_owned(),
+                "model": files[2].to_string_lossy().into_owned(),
+                "gpu": [],
+            }),
+        );
+        maya_refusal_case(
+            &dir,
+            &config_bad_gpu,
+            &["vision.gpu", "must be a boolean or"],
+        );
+
+        let probe = maya_probe_model("maya-test", &path, "maya-test").expect("probe");
+        let base = format!(
+            "exe={} mmproj={} model={}",
+            files[0].display(),
+            files[1].display(),
+            files[2].display()
+        );
+        let closed = format!("{base} threads=8");
+        let error = crate::engine::maya::vision_overlay(&probe, &closed)
+            .expect_err("closed set refuses")
+            .into_engine_error()
+            .to_string();
+        assert!(
+            error.contains("maya_vision")
+                && error.contains("exe, mmproj, model, gpu")
+                && error.contains("threads"),
+            "closed set refusal wrong: {error}"
+        );
+        let missing_trio = format!("exe={} mmproj={}", files[0].display(), files[1].display());
+        let error = crate::engine::maya::vision_overlay(&probe, &missing_trio)
+            .expect_err("missing trio refuses")
+            .into_engine_error()
+            .to_string();
+        assert!(
+            error.contains("maya_vision") && error.contains("`model`"),
+            "missing trio refusal wrong: {error}"
+        );
+        let duplicate = format!("{base} gpu=true gpu=false");
+        let error = crate::engine::maya::vision_overlay(&probe, &duplicate)
+            .expect_err("duplicate key refuses")
+            .into_engine_error()
+            .to_string();
+        assert!(
+            error.contains("maya_vision") && error.contains("`gpu`"),
+            "duplicate refusal wrong: {error}"
+        );
+        let bad_word = format!("{base} gpu=maybe");
+        let error = crate::engine::maya::vision_overlay(&probe, &bad_word)
+            .expect_err("bad gpu word refuses")
+            .into_engine_error()
+            .to_string();
+        assert!(
+            error.contains("maya_vision.gpu")
+                && error.contains("true, false, 1, 0, yes, no, on, off"),
+            "gpu word refusal wrong: {error}"
+        );
+        let missing_path = format!(
+            "exe={} mmproj={} model={}",
+            files[0].display(),
+            dir.join("absent-overlay-mmproj.gguf").display(),
+            files[2].display()
+        );
+        let error = crate::engine::maya::vision_overlay(&probe, &missing_path)
+            .expect_err("missing overlay path refuses")
+            .into_engine_error()
+            .to_string();
+        assert!(
+            error.contains("maya_vision.mmproj") && error.contains("is not an existing path"),
+            "missing overlay path refusal wrong: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_config_vision_gpu_follows_overlay_words_and_refuses_unknown_values() {
+        let dir = crate::testutil::temp_dir("import-maya-vision-gpu");
+        let (vision, files) = maya_vision_assets(&dir);
+        let overlay_fragment = format!(
+            "maya_vision: exe={} mmproj={} model={}",
+            files[0].display(),
+            files[1].display(),
+            files[2].display()
+        );
+        let write_vision = |gpu: Option<serde_json::Value>| {
+            let mut block = vision.clone();
+            match gpu {
+                Some(value) => block["gpu"] = value,
+                None => {
+                    block
+                        .as_object_mut()
+                        .expect("vision fixture object")
+                        .remove("gpu");
+                }
+            }
+            let mut config = maya_base_config(&dir);
+            config.insert("vision".to_string(), block);
+            maya_write_config(&dir, &config)
+        };
+
+        for (tag, gpu, expected) in [
+            ("absent", None, "true"),
+            ("bool-true", Some(serde_json::json!(true)), "true"),
+            ("bool-false", Some(serde_json::json!(false)), "false"),
+        ] {
+            let path = write_vision(gpu);
+            let yaml = maya_yaml(&path).unwrap_or_else(|error| panic!("{tag}: {error}"));
+            assert!(
+                yaml.contains(&format!("{overlay_fragment} gpu={expected}\n")),
+                "{tag} config gpu wrong: {yaml}"
+            );
+        }
+        for (raw, expected) in [
+            ("true", "true"),
+            ("TRUE", "true"),
+            (" 1 ", "true"),
+            ("yes", "true"),
+            ("Yes", "true"),
+            ("on", "true"),
+            (" On ", "true"),
+            ("false", "false"),
+            ("FALSE", "false"),
+            (" 0 ", "false"),
+            ("no", "false"),
+            ("No", "false"),
+            ("off", "false"),
+            (" OFF ", "false"),
+        ] {
+            let path = write_vision(Some(serde_json::json!(raw)));
+            let yaml = maya_yaml(&path).unwrap_or_else(|error| panic!("{raw:?}: {error}"));
+            assert!(
+                yaml.contains(&format!("{overlay_fragment} gpu={expected}\n")),
+                "config gpu {raw:?} must render {expected}: {yaml}"
+            );
+        }
+        for raw in ["maybe", "2", "", "tru e"] {
+            let mut config = maya_base_config(&dir);
+            let mut block = vision.clone();
+            block["gpu"] = serde_json::json!(raw);
+            config.insert("vision".to_string(), block);
+            maya_refusal_case(&dir, &config, &["vision.gpu", MAYA_VISION_GPU_WORDS]);
+        }
+        for bad in [
+            serde_json::json!(1),
+            serde_json::json!(0),
+            serde_json::json!([]),
+            serde_json::json!({"bad": true}),
+        ] {
+            let mut config = maya_base_config(&dir);
+            let mut block = vision.clone();
+            block["gpu"] = bad;
+            config.insert("vision".to_string(), block);
+            maya_refusal_case(&dir, &config, &["vision.gpu", "must be a boolean or"]);
+        }
+
+        let path = write_vision(Some(serde_json::json!(true)));
+        let probe = maya_probe_model("maya-test", &path, "maya-test").expect("probe");
+        let base = format!(
+            "exe={} mmproj={} model={}",
+            files[0].display(),
+            files[1].display(),
+            files[2].display()
+        );
+        for (word, expected) in [
+            ("true", true),
+            ("false", false),
+            ("1", true),
+            ("0", false),
+            ("yes", true),
+            ("no", false),
+            ("on", true),
+            ("off", false),
+        ] {
+            let parsed = crate::engine::maya::vision_overlay(&probe, &format!("{base} gpu={word}"))
+                .expect("overlay word passes");
+            assert_eq!(
+                parsed.get("gpu"),
+                Some(&serde_json::Value::Bool(expected)),
+                "import word table drifted from the adapter door: {word}"
+            );
+        }
+        for word in ["maybe", "2", ""] {
+            let error = crate::engine::maya::vision_overlay(&probe, &format!("{base} gpu={word}"))
+                .expect_err("overlay bad word refuses")
+                .into_engine_error()
+                .to_string();
+            assert!(
+                error.contains("maya_vision.gpu")
+                    && error.contains("true, false, 1, 0, yes, no, on, off"),
+                "adapter word refusal wrong: {error}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_apply_merges_envelope_preserves_row_only_and_never_rewrites_config() {
+        let dir = crate::testutil::temp_dir("import-maya-apply");
+        let (vision, files) = maya_vision_assets(&dir);
+        let mut config = maya_base_config(&dir);
+        config.insert("vision".to_string(), vision);
+        let config_path = maya_write_config(&dir, &config);
+        let config_bytes = std::fs::read(&config_path).expect("config bytes");
+        let config_mtime = std::fs::metadata(&config_path)
+            .expect("config metadata")
+            .modified()
+            .ok();
+        let row_body = "# operator header\nname: maya-test\nengine: maya # rendered\n\
+                        category: WORK\nvram_gb: 24.0\ncost: greedy\n\
+                        load_timeout: 1800 # keep verbatim\n\
+                        launch_only_with_at_least_vram_free: 60\nmin_turn: 30\n\
+                        serve_model: old-id\n\
+                        maya_python: old-python.exe # preserve verbatim\n\
+                        maya_cwd: old-cwd # preserve verbatim\n\
+                        maya_config: old.json\n\
+                        maya_vision: exe=old.exe mmproj=old.gguf model=old.gguf\n\
+                        maya_retired: 7\nunrelated_note: keep me # inline\n";
+        let row = write_fixture(&dir, "row.yaml", row_body);
+        let outcome = apply_maya_row(&config_path, &row).expect("maya applies");
+        assert!(!outcome.unchanged, "{outcome:?}");
+        assert!(!outcome.serve_model_absent, "{outcome:?}");
+        assert_eq!(
+            outcome.changed, 3,
+            "serve_model, maya_config, maya_vision move: {outcome:?}"
+        );
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        assert_eq!(outcome.identity_key, "model_name");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        for preserved in [
+            "# operator header\n",
+            "engine: maya # rendered\n",
+            "category: WORK\n",
+            "vram_gb: 24.0\n",
+            "cost: greedy\n",
+            "load_timeout: 1800 # keep verbatim\n",
+            "launch_only_with_at_least_vram_free: 60\n",
+            "min_turn: 30\n",
+            "maya_python: old-python.exe # preserve verbatim\n",
+            "maya_cwd: old-cwd # preserve verbatim\n",
+            "maya_retired: 7\n",
+            "unrelated_note: keep me # inline\n",
+        ] {
+            assert!(
+                text.contains(preserved),
+                "preserved bytes lost for `{preserved}`: {text}"
+            );
+        }
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "merged row must scan clean: {problems:?}"
+        );
+        assert_eq!(map.get("engine").map(String::as_str), Some("maya"));
+        assert_eq!(
+            map.get("serve_model").map(String::as_str),
+            Some("maya-test")
+        );
+        assert_eq!(
+            map.get("maya_config").map(String::as_str),
+            Some(config_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(map.get("load_timeout").map(String::as_str), Some("1800"));
+        assert_eq!(
+            map.get("maya_vision").map(String::as_str),
+            Some(
+                format!(
+                    "exe={} mmproj={} model={} gpu=true",
+                    files[0].display(),
+                    files[1].display(),
+                    files[2].display()
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            map.get("maya_python").map(String::as_str),
+            Some("old-python.exe")
+        );
+        assert_eq!(map.get("maya_cwd").map(String::as_str), Some("old-cwd"));
+        assert_eq!(map.get("maya_retired").map(String::as_str), Some("7"));
+        assert_eq!(
+            std::fs::read(&config_path).expect("config bytes"),
+            config_bytes,
+            "apply rewrote the L1 config file"
+        );
+        assert_eq!(
+            std::fs::metadata(&config_path)
+                .expect("config metadata")
+                .modified()
+                .ok(),
+            config_mtime,
+            "apply touched the L1 config mtime"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "clean apply left temp or backup residues"
+        );
+        let again = apply_maya_row(&config_path, &row).expect("fixed point");
+        assert!(
+            again.unchanged,
+            "second apply must be a fixed point: {again:?}"
+        );
+        assert_eq!(again.changed, 0);
+        assert_eq!(again.removed, 0);
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "fixed-point apply churned the row"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).expect("config bytes"),
+            config_bytes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_apply_load_timeout_policy_and_stale_vision_deletion() {
+        let dir = crate::testutil::temp_dir("import-maya-timeout");
+        let config_path = maya_write_config(&dir, &maya_base_config(&dir));
+        let config_bytes = std::fs::read(&config_path).expect("config bytes");
+
+        let absent = write_fixture(
+            &dir,
+            "absent.yaml",
+            "name: maya-test\nengine: maya\nserve_model: old-id\n\
+             maya_config: old.json\nmaya_python: p\nmaya_cwd: .\n",
+        );
+        let outcome = apply_maya_row(&config_path, &absent).expect("absent timeout applies");
+        assert!(!outcome.unchanged);
+        assert_eq!(outcome.changed, 3, "{outcome:?}");
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        let text = std::fs::read_to_string(&absent).expect("read back");
+        assert!(text.contains("load_timeout: 300\n"), "{text}");
+        assert!(text.contains("maya_python: p\n"), "{text}");
+        assert!(text.contains("maya_cwd: .\n"), "{text}");
+        let again = apply_maya_row(&config_path, &absent).expect("fixed point");
+        assert!(again.unchanged, "{again:?}");
+        assert_eq!(again.changed, 0);
+
+        let below = write_fixture(
+            &dir,
+            "below.yaml",
+            "name: maya-test\nengine: maya\nserve_model: old-id\n\
+             load_timeout: 120 # old\nmaya_config: old.json\n\
+             maya_python: p\nmaya_cwd: .\n",
+        );
+        let outcome = apply_maya_row(&config_path, &below).expect("below floor raises to floor");
+        assert_eq!(outcome.changed, 3, "{outcome:?}");
+        let text = std::fs::read_to_string(&below).expect("read back");
+        assert!(text.contains("load_timeout: 300\n"), "{text}");
+        assert!(!text.contains("load_timeout: 120"), "{text}");
+
+        for (tag, raw) in [
+            ("invalid-word", "bogus # old"),
+            ("invalid-negative", "-5"),
+            ("invalid-overflow", "184467440737095516160"),
+        ] {
+            let invalid = write_fixture(
+                &dir,
+                &format!("{tag}.yaml"),
+                &format!(
+                    "name: maya-test\nengine: maya\nserve_model: old-id\n\
+                     load_timeout: {raw}\nmaya_config: old.json\n\
+                     maya_python: p\nmaya_cwd: .\n"
+                ),
+            );
+            let outcome =
+                apply_maya_row(&config_path, &invalid).expect("invalid timeout takes floor");
+            assert!(!outcome.unchanged, "{tag}: {outcome:?}");
+            assert_eq!(outcome.changed, 3, "{tag}: {outcome:?}");
+            assert_eq!(outcome.removed, 0, "{tag}: {outcome:?}");
+            let text = std::fs::read_to_string(&invalid).expect("read back");
+            assert!(
+                text.contains("load_timeout: 300\n"),
+                "{tag} must take the floor: {text}"
+            );
+            assert!(
+                !text.contains(raw),
+                "{tag} invalid timeout survived: {text}"
+            );
+            let again = apply_maya_row(&config_path, &invalid).expect("fixed point");
+            assert!(again.unchanged, "{tag} fixed point: {again:?}");
+            assert_eq!(again.changed, 0, "{tag} fixed point: {again:?}");
+        }
+
+        let high = write_fixture(
+            &dir,
+            "high.yaml",
+            "name: maya-test\nengine: maya\nserve_model: old-id\n\
+             load_timeout: 900 # keep verbatim\nmaya_config: old.json\n\
+             maya_python: p\nmaya_cwd: .\nmaya_retired: 7\n\
+             maya_vision: exe=old.exe mmproj=old.gguf model=old.gguf\n",
+        );
+        let outcome = apply_maya_row(&config_path, &high).expect("valid timeout preserved");
+        assert_eq!(outcome.changed, 2, "{outcome:?}");
+        assert_eq!(outcome.removed, 1, "stale maya_vision deletes: {outcome:?}");
+        let text = std::fs::read_to_string(&high).expect("read back");
+        assert!(
+            text.contains("load_timeout: 900 # keep verbatim\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("maya_vision:"),
+            "stale overlay must delete: {text}"
+        );
+        assert!(
+            text.contains("maya_retired: 7\n"),
+            "unrelated key survives: {text}"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).expect("config bytes"),
+            config_bytes
+        );
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maya_apply_refuses_bad_targets_and_restores_failed_publish() {
+        let dir = crate::testutil::temp_dir("import-maya-apply-refuse");
+        let config_path = maya_write_config(&dir, &maya_base_config(&dir));
+        for (tag, body, needle) in [
+            (
+                "other",
+                "name: q\nengine: strata\n",
+                "not a maya row: its engine is `strata`",
+            ),
+            (
+                "no-engine",
+                "name: q\ncategory: WORK\n",
+                "carries no `engine:` key",
+            ),
+            (
+                "dup",
+                "engine: maya\nname: a\nname: b\n",
+                "duplicate key `name`",
+            ),
+            (
+                "junk",
+                "engine: maya\nnot a row line\n",
+                "not a `key: value`",
+            ),
+            ("empty", "# only comment\n", "holds no keys"),
+        ] {
+            let target = write_fixture(&dir, &format!("{tag}.yaml"), body);
+            let error = apply_maya_row(&config_path, &target).expect_err("target refuses");
+            assert!(error.contains(needle), "{tag}: {error}");
+            assert_eq!(
+                std::fs::read_to_string(&target).expect("read back"),
+                body,
+                "{tag}: refusal changed target bytes"
+            );
+        }
+        let missing = dir.join("missing.yaml");
+        let error = apply_maya_row(&config_path, &missing).expect_err("missing target refuses");
+        assert!(error.contains("does not exist"), "{error}");
+        let wedged = dir.join("wedged.yaml");
+        std::fs::create_dir(&wedged).expect("directory target");
+        let error = apply_maya_row(&config_path, &wedged).expect_err("unreadable target refuses");
+        assert!(error.contains("cannot read target row"), "{error}");
+        assert!(publish_residues(&dir).is_empty());
+
+        let row = write_fixture(
+            &dir,
+            "failed.yaml",
+            "# header\nname: maya-test\nengine: maya\nmaya_config: old.json\n",
+        );
+        let body = std::fs::read_to_string(&row).expect("row");
+        writeback::arm_post_write_corrupt(&row, false);
+        let error = apply_maya_row(&config_path, &row).expect_err("armed seam fails publish");
+        assert!(error.contains("post-write validation failed"), "{error}");
+        assert!(error.contains("failed.yaml"), "{error}");
+        assert_eq!(std::fs::read_to_string(&row).expect("row"), body);
+        assert!(dir_entries(&dir)
+            .iter()
+            .all(|name| !name.ends_with(".sh.tmp")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn maya_manifest_typed(section: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut typed = BTreeMap::new();
+        for line in section.lines() {
+            if !line.starts_with('|') {
+                continue;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() < 4 || !cells[2].eq_ignore_ascii_case("typed") {
+                continue;
+            }
+            let key_cell = cells[1];
+            if key_cell.is_empty() || key_cell == "Key/flag" || key_cell.starts_with('-') {
+                continue;
+            }
+            let keys: Vec<String> = key_cell
+                .split(',')
+                .map(|key| key.trim().trim_matches('`').to_string())
+                .collect();
+            if keys == ["env"] {
+                continue;
+            }
+            let row_keys: Vec<String> = cells[3]
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|token| token.trim().strip_suffix(':'))
+                .filter(|token| token.starts_with("maya_"))
+                .map(str::to_string)
+                .collect();
+            if keys.len() != row_keys.len() {
+                return Err(format!(
+                    "typed manifest row `{key_cell}` names {} keys for {} Maya row keys",
+                    keys.len(),
+                    row_keys.len()
+                ));
+            }
+            if row_keys.is_empty() {
+                return Err(format!(
+                    "typed manifest row `{key_cell}` has no Maya row key"
+                ));
+            }
+            for (key, row) in keys.iter().zip(row_keys) {
+                typed.insert(key.clone(), row);
+            }
+        }
+        Ok(typed)
+    }
+
+    fn maya_manifest_passthrough_external(section: &str) -> bool {
+        section.lines().any(|line| {
+            if !line.starts_with('|') {
+                return false;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            cells.len() >= 4
+                && cells[2].eq_ignore_ascii_case("passthrough")
+                && cells[3].contains("maya_config:")
+        })
+    }
+
+    fn maya_manifest_env_row(section: &str) -> bool {
+        section.lines().any(|line| {
+            if !line.starts_with('|') {
+                return false;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            cells.len() >= 4
+                && cells[1].contains("env")
+                && cells[2].eq_ignore_ascii_case("typed")
+                && cells[3].contains("harness-owned")
+        })
+    }
+
+    fn maya_mapper_drift(
+        preserve_keys: &[&str],
+        replace_keys: &[&str],
+        stale_prefix: Option<&str>,
+        policy_knobs: &[&str],
+        manifest: &str,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let section = manifest_section(manifest, "maya");
+        let typed = match maya_manifest_typed(&section) {
+            Ok(typed) => typed,
+            Err(error) => return vec![error],
+        };
+        for (key, row) in [
+            ("python", "maya_python"),
+            ("cwd", "maya_cwd"),
+            ("config", "maya_config"),
+            ("vision", "maya_vision"),
+        ] {
+            match typed.get(key) {
+                Some(actual) if actual == row => {}
+                Some(actual) => errors.push(format!(
+                    "manifest typed `{key}` maps to `{actual}`, expected `{row}`"
+                )),
+                None => errors.push(format!("manifest does not declare typed `{key}`")),
+            }
+        }
+        if !maya_manifest_passthrough_external(&section) {
+            errors.push(
+                "manifest does not declare passthrough maya_config external JSON".to_string(),
+            );
+        }
+        if !maya_manifest_env_row(&section) {
+            errors.push("manifest env typed row lacks the harness-owned truth".to_string());
+        }
+        for &key in preserve_keys {
+            if !matches!(key, "maya_python" | "maya_cwd") {
+                errors.push(format!("preserve key `{key}` is not a Maya row-only key"));
+            }
+        }
+        for &key in replace_keys {
+            if !matches!(key, "maya_config" | "maya_vision") {
+                errors.push(format!("replace key `{key}` is not a Maya config key"));
+            }
+        }
+        for key in ["maya_python", "maya_cwd"] {
+            if !preserve_keys.contains(&key) {
+                errors.push(format!("preserve list misses required row key `{key}`"));
+            }
+        }
+        for key in ["maya_config", "maya_vision"] {
+            if !replace_keys.contains(&key) {
+                errors.push(format!("replace list misses required row key `{key}`"));
+            }
+        }
+        for &knob in policy_knobs {
+            if !preserve_keys.contains(&knob) && !replace_keys.contains(&knob) {
+                errors.push(format!(
+                    "policy knob `{knob}` has no preserve or replace target"
+                ));
+            }
+        }
+        for &key in preserve_keys.iter().chain(replace_keys.iter()) {
+            if !policy_knobs.contains(&key) {
+                errors.push(format!("lane key `{key}` is not in the Maya policy knobs"));
+            }
+        }
+        if preserve_keys.iter().any(|key| replace_keys.contains(key)) {
+            errors.push("preserve and replace lists overlap".to_string());
+        }
+        if stale_prefix.is_some() {
+            errors.push(format!(
+                "Maya stale deletion names replace keys; stale prefix must be None, got {stale_prefix:?}"
+            ));
+        }
+        errors
+    }
+
+    #[test]
+    fn maya_mapper_matches_policy_manifest_and_adapter_doors() {
+        let policy = crate::engine::policy::engine_policy("maya").expect("maya policy row");
+        assert_eq!(MAYA_LANE.engine, policy.id);
+        assert_eq!(MAYA_LANE.preserve_keys, MAYA_PRESERVE_KEYS);
+        assert_eq!(MAYA_LANE.replace_keys, MAYA_REPLACE_KEYS);
+        assert_eq!(MAYA_LANE.stale_prefix, None);
+        assert_eq!(
+            MAYA_LANE.load_timeout_floor,
+            Some(crate::engine::maya::MAYA_MIN_LOAD_TIMEOUT_S)
+        );
+        assert_eq!(
+            policy.knobs,
+            &["maya_python", "maya_cwd", "maya_config", "maya_vision"]
+        );
+        let errors = maya_mapper_drift(
+            MAYA_LANE.preserve_keys,
+            MAYA_LANE.replace_keys,
+            MAYA_LANE.stale_prefix,
+            policy.knobs,
+            ENGINE_KNOBS_MANIFEST,
+        );
+        assert!(errors.is_empty(), "maya mapper drift: {errors:#?}");
+        let section = manifest_section(ENGINE_KNOBS_MANIFEST, "maya");
+        assert!(maya_manifest_passthrough_external(&section));
+        assert!(maya_manifest_env_row(&section));
+
+        let dir = crate::testutil::temp_dir("import-maya-door-parity");
+        let config_path = maya_write_config(&dir, &maya_base_config(&dir));
+        let yaml = maya_yaml(&config_path).expect("maya config imports");
+        let (map, problems) = parse_flat_yaml(&yaml);
+        assert!(problems.is_empty());
+        maya_validate_emitted(&dir, &map, "maya-test", false)
+            .expect("emitted envelope validates through the Maya door");
+        let mut config = maya_base_config(&dir);
+        config.insert(
+            "exe".to_string(),
+            serde_json::json!(dir.join("absent.exe").to_string_lossy().into_owned()),
+        );
+        let path = maya_write_config(&dir, &config);
+        let probe = maya_probe_model("maya-test", &path, "maya-test").expect("probe");
+        let door_error = crate::engine::maya::validate_row(&probe)
+            .expect_err("door refuses")
+            .into_engine_error()
+            .to_string();
+        let import_error = maya_yaml(&path).expect_err("import refuses");
+        assert_eq!(
+            import_error, door_error,
+            "import must return the Maya door voice for a config-side refusal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injected_maya_mapper_manifest_policy_and_prefix_drift_fails_parity() {
+        let policy = crate::engine::policy::engine_policy("maya").expect("maya policy row");
+        let check = |preserve: &[&str],
+                     replace: &[&str],
+                     prefix: Option<&str>,
+                     knobs: &[&str],
+                     manifest: &str| {
+            maya_mapper_drift(preserve, replace, prefix, knobs, manifest)
+        };
+        let mut missing_preserve = MAYA_LANE.preserve_keys.to_vec();
+        missing_preserve.retain(|key| *key != "maya_cwd");
+        let errors = check(
+            &missing_preserve,
+            MAYA_LANE.replace_keys,
+            MAYA_LANE.stale_prefix,
+            policy.knobs,
+            ENGINE_KNOBS_MANIFEST,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("maya_cwd")),
+            "missing preserve key must fail parity: {errors:#?}"
+        );
+        let mut drifted_replace = MAYA_LANE.replace_keys.to_vec();
+        drifted_replace[1] = "maya_vision_drifted";
+        let errors = check(
+            MAYA_LANE.preserve_keys,
+            &drifted_replace,
+            MAYA_LANE.stale_prefix,
+            policy.knobs,
+            ENGINE_KNOBS_MANIFEST,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("maya_vision_drifted")),
+            "drifted replace key must fail parity: {errors:#?}"
+        );
+        let without_vision: Vec<&str> = policy
+            .knobs
+            .iter()
+            .copied()
+            .filter(|knob| *knob != "maya_vision")
+            .collect();
+        let errors = check(
+            MAYA_LANE.preserve_keys,
+            MAYA_LANE.replace_keys,
+            MAYA_LANE.stale_prefix,
+            &without_vision,
+            ENGINE_KNOBS_MANIFEST,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("maya_vision")),
+            "removed policy knob must fail parity: {errors:#?}"
+        );
+        let errors = check(
+            MAYA_LANE.preserve_keys,
+            MAYA_LANE.replace_keys,
+            Some("maya_"),
+            policy.knobs,
+            ENGINE_KNOBS_MANIFEST,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("stale prefix")),
+            "wrong stale prefix must fail parity: {errors:#?}"
+        );
+        let drifted_manifest = ENGINE_KNOBS_MANIFEST.replace(
+            "| `vision` | typed | `maya_vision:`",
+            "| `vision`, `extra` | typed | `maya_vision:`",
+        );
+        let errors = check(
+            MAYA_LANE.preserve_keys,
+            MAYA_LANE.replace_keys,
+            MAYA_LANE.stale_prefix,
+            policy.knobs,
+            &drifted_manifest,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("extra")),
+            "manifest typed drift must fail parity: {errors:#?}"
         );
     }
 }

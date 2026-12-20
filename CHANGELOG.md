@@ -74,6 +74,23 @@ re-tagged.
   keeps unrelated row fields, comments, and key order. A v1 config, malformed
   or unreadable config, foreign sampling key, or forbidden engine flag refuses
   by name and writes nothing.
+- `simpleharn import maya <config.json>` now validates a Project Maya L1 JSON
+  config through the Maya adapter doors and emits the Maya row envelope:
+  `engine: maya`, `serve_model` equal to the config `model_name`, `maya_config`
+  as the absolute config path, and `load_timeout: 300` as the floor. The verb
+  emits `maya_vision` when the config carries a `vision` object and reports the
+  named conflict with the unchanged config-side vision block; a config-side
+  `vision.gpu` accepts a boolean or the overlay words, an absent value emits
+  `true`, and an unknown value refuses naming `vision.gpu`. A config without
+  `vision` emits no overlay or conflict. `maya_python` and `maya_cwd` are
+  row-only keys to copy from the old row, and the config `exe` is the native
+  engine binary. Legal config `env` names pass, while harness-owned, illegal,
+  NUL, and non-scalar entries refuse by name. The config file is never rewritten.
+  `--apply <row.yaml>` requires a Maya row, preserves `maya_python`, `maya_cwd`,
+  and an existing valid `load_timeout` of 300 seconds or more, fills an absent,
+  below-floor, or invalid `load_timeout` with the floor, deletes stale
+  `maya_vision` when the config omits `vision`, keeps unrelated fields,
+  comments, and key order, and never opens or rewrites the config file.
 
 ### Fixed
 

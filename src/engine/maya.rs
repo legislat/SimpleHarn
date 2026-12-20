@@ -451,7 +451,7 @@ fn gpu_flag(model: &ModelEntry, value: &str) -> Result<bool, MayaRowError> {
 /// parser: [`knob`] trims it to absent. The block merges into the staged
 /// profile as its `vision` object; the conflict with a config-side `vision`
 /// object is refused by [`validate_row`] before this parser runs, so the conflict always wins.
-fn vision_overlay(
+pub(crate) fn vision_overlay(
     model: &ModelEntry,
     line: &str,
 ) -> Result<serde_json::Map<String, serde_json::Value>, MayaRowError> {

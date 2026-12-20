@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor, agent, architect]
 source_of_truth_for: [current architecture]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release, new-decision
 ---
 
@@ -326,14 +326,15 @@ One harness process, one tokio runtime, plus OS-level children:
 ## 6. Configuration layers L1/L2/L3
 
 - L1 import: engine-native artifacts (strata and xolotl profiles, llama flat
-  launcher configs, Basalt v2 server configs, operator scripts) are copied in
+  launcher configs, Basalt v2 server configs, Maya L1 JSON configs, operator scripts) are copied in
   by an explicit operator verb, then forgotten. The sanctioned reader is the
   import bridge
-  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`/`basalt_yaml`; CLI
+  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`/`basalt_yaml`/`maya_yaml`; CLI
   in `src/main.rs`): `simpleharn import strata <profile.json>`,
   `simpleharn import xolotl <profile.json>`,
-  `simpleharn import llama <config.yaml>`, and
-  `simpleharn import basalt <basalt_server_config.json>` emit a yaml knob block
+  `simpleharn import llama <config.yaml>`,
+  `simpleharn import basalt <basalt_server_config.json>`, and
+  `simpleharn import maya <config.json>` emit a yaml knob block
   and, without `--apply`, touch neither the row nor the source file;
   `--apply <row.yaml>` merges the block into the live row (ruling 2026-11-03).
   Harness-forced fields found in L1 are reported as dropped; the serve path
@@ -354,7 +355,17 @@ One harness process, one tokio runtime, plus OS-level children:
   mapping them as doors. Its
   row-only `basalt_python`, `basalt_cwd`, and `basalt_exe` keys plus `model`
   and `serve_model` are excluded from stale `basalt_*` deletion; stale keys
-  outside that preserve-list delete under `--apply`.
+  outside that preserve-list delete under `--apply`. The Maya lane validates
+  the external L1 JSON config through the Maya adapter doors, emits only the
+  row envelope (`engine`, `serve_model`, `maya_config`, the `load_timeout`
+  floor, and `maya_vision` when the config carries `vision` with the named
+  conflict warning), validates config-side `vision.gpu` against the overlay word
+  table with unknown values refused naming `vision.gpu`, keeps `maya_python` and
+  `maya_cwd` row-only, never rewrites the L1 file, and preserves the row-only
+  paths plus an existing valid `load_timeout` of 300 seconds or more under
+  `--apply`; an absent, below-floor, or invalid `load_timeout` takes the floor.
+  Its stale deletion names `maya_config` and `maya_vision` only; unrelated
+  `maya_*` keys stay.
 - L2 intent: the hand-authored per-model records in `ModelConf/*.yaml` and
   `ModelConf/*.yml`. `src/model/scan.rs` builds the typed catalog
   (`model::ModelEntry`): only regular non-symlink `*.yaml` and `*.yml` files
@@ -425,7 +436,7 @@ One harness process, one tokio runtime, plus OS-level children:
 | `src/process.rs` | Job-Object supervision, script staging, single-instance guard, log files |
 | `src/ownership.rs` | `SpawnTicket` provenance, `ContainerClaims` ledger, boot-reap rule |
 | `src/custody.rs` | harness-side custody sidecar for strata launches |
-| `src/import.rs` | strata, xolotl, llama, and basalt config import bridge (emits yaml, merges under `--apply`) |
+| `src/import.rs` | strata, xolotl, llama, basalt, and maya config import bridge (emits yaml, merges under `--apply`) |
 | `src/listeners.rs` | listener health registry and verdicts |
 | `src/api/` | public and control HTTP surface, guards, proxy |
 | `src/webui/` | embedded control page assets |

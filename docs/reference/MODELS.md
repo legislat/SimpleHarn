@@ -635,6 +635,25 @@ line is unknown to the scan: a config figure replaces it, and with no
 config figure the scan removes it. The page can therefore only show the
 context the staged config actually launches with.
 
+`simpleharn import maya <config.json>` reads the L1 config through the Maya
+adapter doors and emits a row envelope. It emits `engine: maya`, `serve_model`
+equal to the config `model_name`, `maya_config` as the absolute existing config
+path, and `load_timeout: 300` as the floor. It emits `maya_vision` when the
+config carries a `vision` object, plus the named conflict warning that the
+overlay and the unchanged config-side object cannot both load. The config file
+is never rewritten. `maya_python` and `maya_cwd` are row-only keys to copy from
+the old row; the config `exe` is the native engine binary. Legal config `env`
+names pass, including names outside `MAYA_*`, and harness-owned, illegal, NUL,
+and non-scalar entries refuse by name. `--apply <row.yaml>` requires a `maya`
+row, replaces the emitted keys, deletes stale `maya_vision` when the config
+omits `vision`, preserves `maya_python` and `maya_cwd` byte-verbatim, preserves
+an existing valid `load_timeout` of 300 seconds or more, fills an absent,
+below-floor, or invalid `load_timeout` with the 300 second floor, and never opens
+or writes the config file. A config-side `vision.gpu` accepts a boolean or the
+overlay words `true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off` (trimmed, ASCII
+case-insensitive); an absent value emits `true`, and any other value refuses
+naming `vision.gpu`.
+
 Do not use the dashboard on a managed instance. The managed server still
 serves Maya's own dashboard and management doors on the loopback slot port,
 and the harness does not disable them. A local client that posts JSON with

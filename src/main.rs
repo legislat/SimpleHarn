@@ -155,7 +155,7 @@ struct ImportVerb {
 }
 
 /// The CLI import verbs the binary answers. One row is one engine lane behind
-/// `run_cli`; at present the strata, xolotl, llama, and basalt lanes are
+/// `run_cli`; at present the strata, xolotl, llama, basalt, and maya lanes are
 /// implemented verbs.
 const IMPORT_VERBS: &[ImportVerb] = &[
     ImportVerb {
@@ -178,6 +178,11 @@ const IMPORT_VERBS: &[ImportVerb] = &[
         emit: simpleharn::import::basalt_yaml,
         apply: simpleharn::import::apply_basalt_row,
     },
+    ImportVerb {
+        name: "maya",
+        emit: simpleharn::import::maya_yaml,
+        apply: simpleharn::import::apply_maya_row,
+    },
 ];
 
 /// The command-line verbs the binary answers instead of booting. Each row in
@@ -195,7 +200,7 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
-            "usage: simpleharn import <strata|xolotl|llama|basalt> <profile|config> [--apply <row.yaml>] \
+            "usage: simpleharn import <strata|xolotl|llama|basalt|maya> <profile|config> [--apply <row.yaml>] \
              (prints the row yaml and writes nothing, or merges the block into the row)"
         );
     };
@@ -255,7 +260,7 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     observability::init();
-    // `simpleharn import <strata|xolotl|llama|basalt> <profile|config>`:
+    // `simpleharn import <strata|xolotl|llama|basalt|maya> <profile|config>`:
     // the one-shot migration tool — read a manual engine profile or flat
     // config, print the row yaml, delete nothing. It is a command, not a
     // serve: no guard, no config, no listener, and the only sanctioned reader
@@ -1488,6 +1493,33 @@ mod tests {
                 "--merge".to_string(),
                 "row.yaml".to_string(),
             ],
+            vec![
+                "import".to_string(),
+                "maya".to_string(),
+                profile.clone(),
+                "tail".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "maya".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "maya".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+                "row.yaml".to_string(),
+                "extra".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "maya".to_string(),
+                profile.clone(),
+                "--merge".to_string(),
+                "row.yaml".to_string(),
+            ],
         ] {
             assert_eq!(
                 run_cli(words.clone().into_iter()),
@@ -2037,6 +2069,267 @@ mod tests {
             std::fs::read_to_string(&row).expect("row"),
             body,
             "the wrong-target refusal wrote to the row"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_cli_maya_emits_and_applies_with_row_only_keys_preserved() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-maya-apply");
+        let tokenizer = dir.join("tokenizer");
+        std::fs::create_dir_all(&tokenizer).expect("tokenizer dir");
+        std::fs::write(tokenizer.join("vocab.json"), b"{}").expect("vocab");
+        std::fs::write(dir.join("maya.exe"), b"e").expect("engine");
+        for name in ["maya-vision.exe", "mmproj.gguf", "vision.gguf"] {
+            std::fs::write(dir.join(name), b"v").expect("vision asset");
+        }
+        let config = dir.join("maya.json");
+        let config_json = serde_json::json!({
+            "exe": dir.join("maya.exe").to_string_lossy().into_owned(),
+            "args": ["--max-context", "131072"],
+            "cwd": dir.to_string_lossy().into_owned(),
+            "tokenizer": tokenizer.to_string_lossy().into_owned(),
+            "model_name": "maya-test",
+            "gpu": [0],
+            "log": dir.join("maya.log").to_string_lossy().into_owned(),
+            "vision": {
+                "exe": dir.join("maya-vision.exe").to_string_lossy().into_owned(),
+                "mmproj": dir.join("mmproj.gguf").to_string_lossy().into_owned(),
+                "model": dir.join("vision.gguf").to_string_lossy().into_owned(),
+                "gpu": true,
+            },
+        });
+        std::fs::write(&config, serde_json::to_string(&config_json).expect("json"))
+            .expect("config");
+        let config_bytes = std::fs::read(&config).expect("config bytes");
+        let row = dir.join("row.yaml");
+        let body = "# keep me\nname: maya-test\nengine: maya\ncategory: WORK\n\
+                    vram_gb: 24.0\ncost: greedy\nload_timeout: 1800 # keep verbatim\n\
+                    serve_model: old-id\n\
+                    maya_python: old-python.exe # preserve verbatim\n\
+                    maya_cwd: old-cwd # preserve verbatim\n\
+                    maya_config: old.json\n\
+                    maya_vision: exe=old.exe mmproj=old.gguf model=old.gguf\n";
+        let row_bytes = body.as_bytes().to_vec();
+        std::fs::write(&row, body).expect("row");
+        assert_eq!(
+            run_cli(
+                ["import", "maya", &config.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "emit-only touched the row"
+        );
+        assert_eq!(
+            std::fs::read(&config).expect("config unchanged"),
+            config_bytes,
+            "emit-only touched the config"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "maya",
+                    &config.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# keep me\n"), "header lost: {text}");
+        assert!(
+            text.contains("category: WORK")
+                && text.contains("vram_gb: 24.0")
+                && text.contains("cost: greedy"),
+            "scheduling fields lost: {text}"
+        );
+        assert!(
+            text.contains("load_timeout: 1800 # keep verbatim\n"),
+            "valid load_timeout must survive byte-verbatim: {text}"
+        );
+        assert!(
+            text.contains("maya_python: old-python.exe # preserve verbatim\n")
+                && text.contains("maya_cwd: old-cwd # preserve verbatim\n"),
+            "row-only lines must survive byte-verbatim: {text}"
+        );
+        assert!(
+            text.contains("serve_model: maya-test")
+                && text.contains(&format!("maya_config: {}", config.display())),
+            "the Maya envelope did not merge: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "maya_vision: exe={} mmproj={} model={} gpu=true",
+                dir.join("maya-vision.exe").display(),
+                dir.join("mmproj.gguf").display(),
+                dir.join("vision.gguf").display()
+            )),
+            "vision overlay missing: {text}"
+        );
+        assert_eq!(
+            std::fs::read(&config).expect("config unchanged"),
+            config_bytes,
+            "apply rewrote the L1 config file"
+        );
+        assert!(
+            !std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().ends_with(".sh.tmp")),
+            "the CLI write leaves no temp"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "maya",
+                    &config.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "a second apply must be a fixed point"
+        );
+        assert_eq!(
+            std::fs::read(&config).expect("config unchanged"),
+            config_bytes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_cli_maya_refuses_bad_config_and_non_maya_target() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-maya-refuse");
+        let row = dir.join("row.yaml");
+        let body = "name: q\nengine: strata\n";
+        std::fs::write(&row, body).expect("row");
+        let tokenizer = dir.join("tokenizer");
+        std::fs::create_dir_all(&tokenizer).expect("tokenizer dir");
+        std::fs::write(tokenizer.join("vocab.json"), b"{}").expect("vocab");
+        std::fs::write(dir.join("maya.exe"), b"e").expect("engine");
+        let fixture = |tag: &str, mutate: fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut config = serde_json::json!({
+                "exe": dir.join("maya.exe").to_string_lossy().into_owned(),
+                "cwd": dir.to_string_lossy().into_owned(),
+                "tokenizer": tokenizer.to_string_lossy().into_owned(),
+                "model_name": "maya-test",
+                "gpu": [0],
+                "log": dir.join("maya.log").to_string_lossy().into_owned(),
+            })
+            .as_object()
+            .cloned()
+            .expect("object");
+            mutate(&mut config);
+            let path = dir.join(format!("{tag}.json"));
+            std::fs::write(
+                &path,
+                serde_json::to_string(&serde_json::Value::Object(config)).expect("json"),
+            )
+            .expect("config");
+            path
+        };
+        let malformed = dir.join("malformed.json");
+        std::fs::write(&malformed, "{").expect("malformed");
+        let non_object = dir.join("non-object.json");
+        std::fs::write(&non_object, "[]").expect("non-object");
+        let owned_env = fixture("owned-env", |config| {
+            config.insert("env".to_string(), serde_json::json!({"PATH": "x"}));
+        });
+        let bad_gpu = fixture("bad-gpu", |config| {
+            config.insert("gpu".to_string(), serde_json::json!([]));
+        });
+        let valid = fixture("valid", |_config| {});
+        for (tag, config) in [
+            ("malformed", &malformed),
+            ("non-object", &non_object),
+            ("owned-env", &owned_env),
+            ("bad-gpu", &bad_gpu),
+        ] {
+            assert_eq!(
+                run_cli(
+                    ["import", "maya", &config.display().to_string()]
+                        .into_iter()
+                        .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse"
+            );
+            assert_eq!(
+                run_cli(
+                    [
+                        "import",
+                        "maya",
+                        &config.display().to_string(),
+                        "--apply",
+                        &row.display().to_string()
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse apply"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("row"),
+                body,
+                "{tag} refusal wrote to the row"
+            );
+        }
+        let missing = dir.join("missing.json");
+        assert_eq!(
+            run_cli(
+                ["import", "maya", &missing.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "missing config must refuse"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "maya",
+                    &valid.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "a strata target row must refuse the Maya apply"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("row"),
+            body,
+            "the wrong-target refusal wrote to the row"
+        );
+        let error = simpleharn::import::maya_yaml(&owned_env).expect_err("owned env refusal");
+        assert!(
+            error.contains("env.PATH") && error.contains("harness-owned"),
+            "{error}"
+        );
+        let error = simpleharn::import::maya_yaml(&bad_gpu).expect_err("bad gpu refusal");
+        assert!(
+            error.contains("gpu") && error.contains("the list is empty"),
+            "{error}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

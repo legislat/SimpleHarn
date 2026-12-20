@@ -221,6 +221,66 @@ byte-verbatim; `serve_model` survives when the config omits `alias`; and
 fields, comments, and key order are preserved. The reply line counts the row
 lines that changed. A second apply is a fixed point.
 
+## `import maya`
+
+The migration verb for a Project Maya L1 JSON config. It reads the config,
+validates it through the Maya adapter doors, and emits the model-row YAML
+envelope. It is a command, not a serve: no single-instance guard, no config
+read, no listener, and no engine start. It is the sanctioned reader of an
+operator Maya config. It never rewrites the config file.
+
+Print the envelope, write nothing:
+
+```text
+simpleharn import maya <config.json>
+```
+
+stdout carries only the YAML block, with no log decoration. The config path
+must be an absolute existing file. The command validates the config through the
+Maya adapter doors: UTF-8 JSON with an optional BOM and a top-level object;
+`model_name`; `exe`, `cwd`, and `tokenizer` with `vocab.json`; `args` as a
+string-token list; `log` absolute with an existing parent; `gpu` shape; `env`
+rules; and the config-side `vision` paths. It emits `engine: maya`,
+`serve_model` equal to the config `model_name`, `maya_config` as the config
+path, `load_timeout: 300` (the Maya floor), and `maya_vision` when the config
+carries a `vision` object. `maya_python` and `maya_cwd` are row-only keys:
+copy those lines from the row you are replacing. The config's `exe` is the
+native engine binary, not the Python interpreter.
+
+The config `env` follows the adapter truth. Legal names pass, including names
+outside `MAYA_*` such as `HY4_*`, `DS4_*`, `IK2_*`, `STRATA_*`, and new upstream
+names. Harness-owned names, the `LD_*` and `DYLD_*` namespaces, illegal names,
+NUL values, and non-scalar values refuse by name. The import does not print env
+values.
+
+When the config carries a `vision` object, the import emits a `maya_vision`
+overlay over `exe`, `mmproj`, `model`, and `gpu`, and reports the named conflict
+`maya_vision conflicts with the config's own vision object: remove one; harness
+refuses silent precedence`. The config-side `gpu` accepts a boolean or one of
+the overlay words `true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off` (trimmed,
+ASCII case-insensitive); an absent `gpu` emits `true`, and any other value
+refuses naming `vision.gpu`. The config-side `vision` object and the row overlay
+are alternatives. Remove one before load. The import never removes or rewrites
+the config-side block. A config without `vision` emits no overlay and no
+conflict.
+
+Merge the envelope into a live row:
+
+```text
+simpleharn import maya <config.json> --apply <row.yaml>
+```
+
+`--apply` merges the envelope into the row file in one atomic write. The target
+row must be a `maya` row. Emitted keys are replaced or appended. Stale
+`maya_vision` is deleted when the config omits `vision`; unrelated keys are
+preserved. `maya_python` and `maya_cwd` are preserved byte-verbatim. An existing
+`load_timeout` of 300 seconds or more is preserved byte-verbatim; an absent,
+below-floor, or invalid value takes the 300 second floor. `category`, `vram_gb`, `cost`,
+`load_timeout`, `launch_only_with_at_least_vram_free`, `min_turn`, `name`,
+unrelated row fields, comments, and key order are preserved. The `maya_config`
+target file is never opened, written, or rewritten. The reply line counts the
+row lines that changed. A second apply is a fixed point.
+
 ## Exit behavior
 
 - A successful print or apply exits with code `0`.
