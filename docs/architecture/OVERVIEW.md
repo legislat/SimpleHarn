@@ -326,14 +326,16 @@ One harness process, one tokio runtime, plus OS-level children:
 ## 6. Configuration layers L1/L2/L3
 
 - L1 import: engine-native artifacts (strata and xolotl profiles, llama flat
-  launcher configs, operator scripts) are copied in by an explicit operator
-  verb, then forgotten. The sanctioned reader is the import bridge
-  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`; CLI in
-  `src/main.rs`): `simpleharn import strata <profile.json>`,
-  `simpleharn import xolotl <profile.json>`, and
-  `simpleharn import llama <config.yaml>` emit a yaml knob block and, without
-  `--apply`, touch neither the row nor the source file; `--apply <row.yaml>`
-  merges the block into the live row (ruling 2026-11-03).
+  launcher configs, Basalt v2 server configs, operator scripts) are copied in
+  by an explicit operator verb, then forgotten. The sanctioned reader is the
+  import bridge
+  (`src/import.rs`, `strata_yaml`/`xolotl_yaml`/`llama_yaml`/`basalt_yaml`; CLI
+  in `src/main.rs`): `simpleharn import strata <profile.json>`,
+  `simpleharn import xolotl <profile.json>`,
+  `simpleharn import llama <config.yaml>`, and
+  `simpleharn import basalt <basalt_server_config.json>` emit a yaml knob block
+  and, without `--apply`, touch neither the row nor the source file;
+  `--apply <row.yaml>` merges the block into the live row (ruling 2026-11-03).
   Harness-forced fields found in L1 are reported as dropped; the serve path
   never reads an L1 file. The xolotl lane also refuses a duplicate `--vision`
   token in `args` beside its vision block and emits an explicit `gpu=false`
@@ -344,7 +346,15 @@ One harness process, one tokio runtime, plus OS-level children:
   config declares `name` or `model`, `--apply` replaces that row line, and when
   it omits one, the row keeps its existing line. `cpu_offload` and
   `llama_server_exe` remain row-only copy-forward keys and survive `--apply`
-  byte-verbatim.
+  byte-verbatim. The Basalt lane reads the v2 JSON through the engine's own
+  version/comment rules, flattens `models[0]`, maps typed model and sampling
+  legs, maps verified engine flags to `basalt_engine_args`, drops server/model
+  harness-owned keys by name, refuses forbidden policy flags in `engine{}` with
+  the owner sentence, and refuses server-only options in engine keys instead of
+  mapping them as doors. Its
+  row-only `basalt_python`, `basalt_cwd`, and `basalt_exe` keys plus `model`
+  and `serve_model` are excluded from stale `basalt_*` deletion; stale keys
+  outside that preserve-list delete under `--apply`.
 - L2 intent: the hand-authored per-model records in `ModelConf/*.yaml` and
   `ModelConf/*.yml`. `src/model/scan.rs` builds the typed catalog
   (`model::ModelEntry`): only regular non-symlink `*.yaml` and `*.yml` files
@@ -415,7 +425,7 @@ One harness process, one tokio runtime, plus OS-level children:
 | `src/process.rs` | Job-Object supervision, script staging, single-instance guard, log files |
 | `src/ownership.rs` | `SpawnTicket` provenance, `ContainerClaims` ledger, boot-reap rule |
 | `src/custody.rs` | harness-side custody sidecar for strata launches |
-| `src/import.rs` | strata, xolotl, and llama profile/config import bridge (emits yaml, merges under `--apply`) |
+| `src/import.rs` | strata, xolotl, llama, and basalt config import bridge (emits yaml, merges under `--apply`) |
 | `src/listeners.rs` | listener health registry and verdicts |
 | `src/api/` | public and control HTTP surface, guards, proxy |
 | `src/webui/` | embedded control page assets |

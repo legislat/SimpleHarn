@@ -158,6 +158,69 @@ changed. The row file stem is the model identity; a `name` key must match the
 stem. The mapping rules and the policy filter are in `docs/reference/MODELS.md`
 (Llama engines).
 
+## `import basalt`
+
+The migration verb for a Basalt v2 server config. It reads the config and emits
+the model-row YAML knob block. It is a command, not a serve: no single-instance
+guard, no config read, no listener, and no engine start. It is the sanctioned
+reader of an operator Basalt config.
+
+Print the block, write nothing:
+
+```text
+simpleharn import basalt <basalt_server_config.json>
+```
+
+stdout carries only the YAML block, with no log decoration. An explicit
+`version` must be `2`; an omitted `version` is treated as v2. A v1
+`{"server": ...}` file refuses with "Basalt requires v2 config". Malformed
+JSON, an unreadable file, an empty file, a missing or empty `models` list, and
+an unexpected top-level key refuse by name.
+
+The mapper flattens `models[0]` with the engine's key normalization
+(`config_name`: trim, lowercase, `_` to `-`, strip a leading `--`). The model
+path comes from the exact `model` key; `alias` accepts normalized spellings
+such as `Alias` and `--alias`, and maps to `serve_model`. Duplicate normalized
+alias or model spellings refuse by name. It maps `parallel` or `max-running` to
+`basalt_parallel` (whole number `1..=8`), `vision` to `basalt_vision`, and the
+sampling and budget keys (`temperature`, `top-p`, `top-k`, `min-p`,
+`presence-penalty`, `frequency-penalty`, `repetition-penalty`,
+`penalty-last-n`, `seed`, `reasoning-budget-tokens`, `thinking-loop-tokens`,
+`answer-room`) to the `basalt_sampling` JSON map. `answer-room` accepts only
+`auto` or a whole number; a foreign sampling key, a duplicate spelling, or a
+non-number refuses by name. `max-context`, `kv`, and verified engine keys map to
+`basalt_engine_args` only through verified Basalt engine argv doors, as long
+options with the engine's forms. A Basalt server option is never an engine
+door: a server-only option such as `more-samplers` in `engine{}` or `models[0]`
+refuses as a server option, and model/server options without a row door are
+reported `# not mapped` by name. An engine key with no verified door is refused
+or reported as `# not mapped` with its reason. A forbidden harness-owned flag in
+engine args refuses with the existing policy owner sentence.
+
+Harness-owned keys in the server and model sections drop by name and are never
+emitted: `server.host`, `server.port`, `models[0].gpu`, `idle-unload`,
+`fit-max-tokens`, and the server/model keys the Basalt policy owner table owns.
+A policy-owned flag placed in `engine{}` or `basalt_engine_args` refuses with
+the existing policy owner sentence. A dropped value never reaches stdout or the
+row. `basalt_python`, `basalt_cwd`, and `basalt_exe` are row-only keys: copy
+those lines from the row you are replacing.
+
+Merge the block into a live row:
+
+```text
+simpleharn import basalt <basalt_server_config.json> --apply <row.yaml>
+```
+
+`--apply` merges the block into the row file in one atomic write. The target row
+must be a `basalt` row. Emitted keys are replaced or appended. Stale `basalt_*`
+keys are deleted outside the preserve-list (`basalt_python`, `basalt_cwd`,
+`basalt_exe`, `model`, `serve_model`). The three execution paths survive
+byte-verbatim; `serve_model` survives when the config omits `alias`; and
+`category`, `vram_gb`, `cost`, `load_timeout`,
+`launch_only_with_at_least_vram_free`, `min_turn`, `name`, unrelated row
+fields, comments, and key order are preserved. The reply line counts the row
+lines that changed. A second apply is a fixed point.
+
 ## Exit behavior
 
 - A successful print or apply exits with code `0`.

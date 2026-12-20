@@ -60,6 +60,20 @@ re-tagged.
   row fields, comments, and key order byte-verbatim. The emitted header guides
   the operator to copy the row-only `cpu_offload` and `llama_server_exe` lines
   from the old row.
+- `simpleharn import basalt <basalt_server_config.json>` now maps a Basalt v2
+  server config to the Basalt row keys. The verb flattens `models[0]` with the
+  engine's key normalization, maps model, alias, slot, vision, and sampling
+  legs, and maps verified engine flags to `basalt_engine_args`; duplicate
+  normalized alias spellings refuse. Harness-owned keys in the server and model
+  sections (`server.host`, `server.port`, `models[0].gpu`, idle unload, fit max
+  tokens, and policy-owned server/model keys) are dropped by name; policy-owned
+  flags in `engine{}` refuse with the owner sentence, and server-only options
+  such as `more-samplers` refuse in `engine{}` and `models[0]`. `--apply <row.yaml>`
+  preserves `basalt_python`, `basalt_cwd`, `basalt_exe`, `model`, and
+  `serve_model`, deletes stale `basalt_*` keys outside that preserve-list, and
+  keeps unrelated row fields, comments, and key order. A v1 config, malformed
+  or unreadable config, foreign sampling key, or forbidden engine flag refuses
+  by name and writes nothing.
 
 ### Fixed
 

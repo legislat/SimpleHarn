@@ -526,6 +526,38 @@ the card's free VRAM up to its reserve policy, so the row must declare the
 ceiling you intend. Measure your current card and one witnessed serve, then
 write the number; do not copy a figure from a note.
 
+`simpleharn import basalt <basalt_server_config.json>` reads a Basalt v2 server
+config and emits the row yaml knob block. An explicit `version` must be `2`; an
+omitted `version` is treated as v2. A v1 `{"server": ...}` file refuses with
+"Basalt requires v2 config"; malformed, unreadable, empty, or unexpected
+configs refuse by name. The verb flattens `models[0]` with the engine's key
+normalization (`config_name`: trim, lowercase, `_` to `-`, strip a leading
+`--`): the model path comes from the exact `model` key, `alias` accepts
+normalized spellings such as `Alias` and `--alias` and maps to `serve_model`,
+`parallel` or `max-running` maps to `basalt_parallel` (1..8), `vision` maps to
+`basalt_vision`, and the sampling and budget keys map to the `basalt_sampling`
+JSON map. Duplicate normalized alias or model spellings refuse by name.
+`answer-room` accepts only `auto` or a whole number; a foreign sampling key, a
+duplicate spelling, or a non-number refuses. `max-context`, `kv`, and verified
+engine keys map to `basalt_engine_args` only through verified Basalt engine argv
+doors, as long options; a Basalt server option is never an engine door
+(server-only options such as `more-samplers` in `engine{}` or `models[0]` refuse
+as server options, and model/server options without a row door report `# not
+mapped` by name); an engine key with no verified door is refused or reported as
+`# not mapped` with its reason. A harness-owned flag in engine args refuses
+with the existing policy owner sentence. Harness-owned keys in the server and
+model sections (`server.host`, `server.port`, `models[0].gpu`, `idle-unload`,
+`fit-max-tokens`, and the server/model keys of the policy owner table) drop by
+name and never emit their values; policy-owned flags placed in `engine{}` or
+`basalt_engine_args` refuse with the owner sentence. `basalt_python`,
+`basalt_cwd`, and `basalt_exe` are row-only keys: copy those lines from the row
+you are replacing. `--apply <row.yaml>` requires a `basalt` row, replaces
+emitted keys, preserves the row-only paths byte-verbatim, and deletes stale
+`basalt_*` keys outside the preserve-list (`basalt_python`, `basalt_cwd`,
+`basalt_exe`, `model`, `serve_model`). When the config omits `alias`, the row
+keeps its own `serve_model`; scheduling keys, comments, unrelated fields, and
+key order survive.
+
 ### Maya engines
 
 Maya models (`engine: maya`) run the Project Maya Python server in front of

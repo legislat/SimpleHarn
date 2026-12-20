@@ -155,8 +155,8 @@ struct ImportVerb {
 }
 
 /// The CLI import verbs the binary answers. One row is one engine lane behind
-/// `run_cli`; at present the strata, xolotl, and llama lanes are implemented
-/// verbs.
+/// `run_cli`; at present the strata, xolotl, llama, and basalt lanes are
+/// implemented verbs.
 const IMPORT_VERBS: &[ImportVerb] = &[
     ImportVerb {
         name: "strata",
@@ -172,6 +172,11 @@ const IMPORT_VERBS: &[ImportVerb] = &[
         name: "llama",
         emit: simpleharn::import::llama_yaml,
         apply: simpleharn::import::apply_llama_row,
+    },
+    ImportVerb {
+        name: "basalt",
+        emit: simpleharn::import::basalt_yaml,
+        apply: simpleharn::import::apply_basalt_row,
     },
 ];
 
@@ -190,7 +195,7 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
-            "usage: simpleharn import <strata|xolotl|llama> <profile|config> [--apply <row.yaml>] \
+            "usage: simpleharn import <strata|xolotl|llama|basalt> <profile|config> [--apply <row.yaml>] \
              (prints the row yaml and writes nothing, or merges the block into the row)"
         );
     };
@@ -250,9 +255,9 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     observability::init();
-    // `simpleharn import <strata|xolotl|llama> <profile|config>`:
+    // `simpleharn import <strata|xolotl|llama|basalt> <profile|config>`:
     // the one-shot migration tool — read a manual engine profile or flat
-    // llama config, print the row yaml, delete nothing. It is a command, not a
+    // config, print the row yaml, delete nothing. It is a command, not a
     // serve: no guard, no config, no listener, and the only sanctioned reader
     // of a manual profile or config.
     if let Some(code) = run_cli(words) {
@@ -1456,6 +1461,33 @@ mod tests {
                 "--merge".to_string(),
                 "row.yaml".to_string(),
             ],
+            vec![
+                "import".to_string(),
+                "basalt".to_string(),
+                profile.clone(),
+                "tail".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "basalt".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "basalt".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+                "row.yaml".to_string(),
+                "extra".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "basalt".to_string(),
+                profile.clone(),
+                "--merge".to_string(),
+                "row.yaml".to_string(),
+            ],
         ] {
             assert_eq!(
                 run_cli(words.clone().into_iter()),
@@ -1789,6 +1821,217 @@ mod tests {
             ),
             Some(std::process::ExitCode::FAILURE),
             "a strata target row must refuse the llama apply"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("row"),
+            body,
+            "the wrong-target refusal wrote to the row"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_cli_basalt_emits_and_applies_with_row_only_keys_preserved() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-basalt-apply");
+        let config = dir.join("config.json");
+        std::fs::write(
+            &config,
+            r#"{"version":2,
+                "server":{"host":"0.0.0.0","port":8080},
+                "engine":{"resident-experts":true,"conversation-cache-mib":2048},
+                "models":[{"model":"D:/Models/new.basalt","alias":"new-alias",
+                    "gpu":1,"parallel":2,"vision":"dynamic","max-context":4096,
+                    "kv":"int8","temperature":0.7,"answer-room":"auto",
+                    "idle-unload":60,"fit-max-tokens":true}]}"#,
+        )
+        .expect("config");
+        let row = dir.join("row.yaml");
+        let body = "# keep me\nname: basalt-test\nengine: basalt\ncategory: WORK\n\
+                    vram_gb: 24.0\ncost: greedy\nmodel: D:/Models/old.basalt\n\
+                    serve_model: old-alias\n\
+                    basalt_python: C:/Basalt/python.exe # preserve verbatim\n\
+                    basalt_cwd: C:/Basalt # preserve verbatim\n\
+                    basalt_exe: C:/Basalt/bin/basalt.exe # preserve verbatim\n\
+                    basalt_parallel: 1\nbasalt_config: C:/old/config.json\n\
+                    basalt_retired: 7\n";
+        let row_bytes = body.as_bytes().to_vec();
+        std::fs::write(&row, body).expect("row");
+        assert_eq!(
+            run_cli(
+                ["import", "basalt", &config.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "emit-only touched the row"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "basalt",
+                    &config.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# keep me\n"), "header lost: {text}");
+        assert!(
+            text.contains("category: WORK")
+                && text.contains("vram_gb: 24.0")
+                && text.contains("cost: greedy"),
+            "unrelated row fields lost: {text}"
+        );
+        assert!(
+            text.contains("basalt_python: C:/Basalt/python.exe # preserve verbatim\n")
+                && text.contains("basalt_cwd: C:/Basalt # preserve verbatim\n")
+                && text.contains("basalt_exe: C:/Basalt/bin/basalt.exe # preserve verbatim\n"),
+            "row-only lines must survive byte-verbatim: {text}"
+        );
+        assert!(
+            text.contains("model: D:/Models/new.basalt")
+                && text.contains("serve_model: new-alias")
+                && text.contains("basalt_parallel: 2")
+                && text.contains("basalt_vision: dynamic")
+                && text.contains("basalt_sampling:")
+                && text.contains("basalt_engine_args: --conversation-cache-mib, 2048, --kv, int8, --max-context, 4096, --resident-experts"),
+            "the Basalt block did not merge: {text}"
+        );
+        assert!(
+            !text.contains("basalt_config:")
+                && !text.contains("basalt_retired:")
+                && !text.contains("host:")
+                && !text.contains("port:")
+                && !text.contains("gpu:"),
+            "stale basalt_* or dropped key survived: {text}"
+        );
+        assert!(
+            !std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().ends_with(".sh.tmp")),
+            "the CLI write leaves no temp"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "basalt",
+                    &config.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "a second apply must be a fixed point"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_cli_basalt_refuses_bad_config_and_non_basalt_target() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-basalt-refuse");
+        let row = dir.join("row.yaml");
+        let body = "name: q\nengine: strata\n";
+        std::fs::write(&row, body).expect("row");
+        for (tag, config_body, needle) in [
+            (
+                "v1",
+                r#"{"version":1,"server":{"host":"127.0.0.1","port":8080}}"#,
+                "Basalt requires v2 config",
+            ),
+            ("malformed", "{", "is not valid JSON"),
+            ("empty", "", "is not valid JSON"),
+            (
+                "forbidden",
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"grammar":"on"}}"#,
+                "grammar enforcement is a request-time decision",
+            ),
+            (
+                "server-only",
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"more-samplers":"on"}}"#,
+                "server option",
+            ),
+            (
+                "duplicate-alias",
+                r#"{"version":2,"models":[{"model":"m.basalt","alias":"a","Alias":"b"}]}"#,
+                "spelled twice",
+            ),
+            (
+                "models-empty",
+                r#"{"version":2,"models":[]}"#,
+                "`models` must be a list",
+            ),
+        ] {
+            let config = dir.join(format!("{tag}.json"));
+            std::fs::write(&config, config_body).expect("config");
+            assert_eq!(
+                run_cli(
+                    ["import", "basalt", &config.display().to_string()]
+                        .into_iter()
+                        .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse"
+            );
+            assert_eq!(
+                run_cli(
+                    [
+                        "import",
+                        "basalt",
+                        &config.display().to_string(),
+                        "--apply",
+                        &row.display().to_string()
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse apply"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("row"),
+                body,
+                "{tag} refusal wrote to the row"
+            );
+            let error = simpleharn::import::basalt_yaml(&config).expect_err("refusal");
+            assert!(error.contains(needle), "{tag}: {error}");
+        }
+        let valid = dir.join("valid.json");
+        std::fs::write(
+            &valid,
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt"}]}"#,
+        )
+        .expect("valid config");
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "basalt",
+                    &valid.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "a strata target row must refuse the Basalt apply"
         );
         assert_eq!(
             std::fs::read_to_string(&row).expect("row"),

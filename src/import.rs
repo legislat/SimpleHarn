@@ -1,11 +1,12 @@
 //! The shared engine-config import skeleton (`simpleharn import strata
-//! <profile.json>`, `simpleharn import xolotl <profile.json>`, and
-//! `simpleharn import llama <config.yaml>`; `--apply`): read a manual profile
-//! or flat launcher config through the shared reader, map it to one structured
-//! field list, emit the row yaml the harness renders from, and — only under
-//! `--apply <row.yaml>` — merge that block into the live row. Each lane is the
-//! only sanctioned reader of its engine-side artifact — the serve path never
-//! opens one.
+//! <profile.json>`, `simpleharn import xolotl <profile.json>`,
+//! `simpleharn import llama <config.yaml>`, and
+//! `simpleharn import basalt <basalt_server_config.json>`; `--apply`): read a
+//! manual profile, flat launcher config, or Basalt v2 config through the shared
+//! reader, map it to one structured field list, emit the row yaml the harness
+//! renders from, and — only under `--apply <row.yaml>` — merge that block into
+//! the live row. Each lane is the only sanctioned reader of its engine-side
+//! artifact — the serve path never opens one.
 //!
 //! The output is honest about what a profile cannot carry: the scheduling keys
 //! (`category`, `vram_gb`, `cost`, `load_timeout`,
@@ -19,8 +20,13 @@
 //! reads one flat `start.ps1`-shaped YAML launcher config through the scan
 //! reader, maps the identity typed keys, drops `host`/`port` by name, filters
 //! `extra_args` through the existing llama policy door, and carries the row-only
-//! `cpu_offload` and `llama_server_exe` copy-forward lines in its header.
-//! Harness-forced fields found in a profile (`host`, `port`, key, the `log`
+//! `cpu_offload` and `llama_server_exe` copy-forward lines in its header. The
+//! Basalt lane reads a v2 JSON config through the engine's version and comment
+//! rules, flattens `models[0]`, maps the typed model, slot, vision, and sampling
+//! legs, maps verified engine argv doors into `basalt_engine_args`, drops
+//! harness-owned server/model keys by name, and refuses forbidden policy flags
+//! with the owner sentence. Harness-forced fields found in a profile (`host`,
+//! `port`, key, the `log`
 //! home) are reported as dropped, never obeyed; keys the renderer has no knob
 //! for are listed as not mapped — nothing is ever silently discarded. The
 //! xolotl lane's vision block maps the shim's fork key set, emits an explicit
@@ -475,6 +481,1071 @@ const LLAMA_LANE: ImportLane = ImportLane {
     vision: &[],
 };
 
+/// The Basalt sampling and budget keys the `basalt_sampling` knob models, in
+/// the server's dash spelling (`SAMPLING_SERVER_OPTIONS` in
+/// `src/engine/basalt.rs`).
+const BASALT_SAMPLING_KEYS: &[&str] = &[
+    "temperature",
+    "top-p",
+    "top-k",
+    "min-p",
+    "presence-penalty",
+    "frequency-penalty",
+    "repetition-penalty",
+    "penalty-last-n",
+    "seed",
+    "reasoning-budget-tokens",
+    "thinking-loop-tokens",
+    "answer-room",
+];
+
+/// Sampling server options Basalt accepts in a config entry but the harness
+/// `basalt_sampling` door refuses as foreign keys. They are refused by name,
+/// never silently emitted.
+const BASALT_FOREIGN_SAMPLING_KEYS: &[&str] = &[
+    "tfs",
+    "typical",
+    "top-a",
+    "xtc-threshold",
+    "xtc-probability",
+    "dynatemp-min",
+    "dynatemp-max",
+    "dynatemp-exponent",
+    "smoothing-factor",
+    "smoothing-curve",
+    "thinking-temperature",
+    "reasoning-effort",
+    "reasoning-wrap-up",
+    "thinking-max-codeblocks",
+];
+
+/// Basalt engine argv flag forms, read from the pinned Basalt `data/flags.toml`
+/// `[engine]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BasaltArgForm {
+    Switch,
+    Optional,
+    Value,
+    List,
+    Two,
+}
+
+/// The value shape an engine flag accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BasaltArgKind {
+    String,
+    Int32,
+    Int64,
+    CountI32,
+    CountMib,
+    F64,
+    Custom,
+    Choice(&'static [&'static str]),
+}
+
+/// One verified Basalt engine argv door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BasaltArgDoor {
+    name: &'static str,
+    form: BasaltArgForm,
+    kind: BasaltArgKind,
+}
+
+/// Every `[engine]` flag in the pinned Basalt `data/flags.toml`, with the form
+/// and value type the engine parser declares. No short options are carried.
+const BASALT_ARG_DOORS: &[BasaltArgDoor] = &[
+    BasaltArgDoor {
+        name: "help",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "model",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "expert-profile",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "tokens",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "tokens-file",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "ple-io",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "ple-row-cache",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "ple-inflight",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "ple-delay-us",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "kv",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "kv-resident",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "serve",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "exp",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "gpu",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "gpu-mode",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "gpu-share",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "gpu-plan",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "plan-reclaim-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "mtp-window",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "stop-eos",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "eos-ids",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "prompt-cache-root",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "stall-seconds",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "max-new",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "max-context",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "rope-scaling",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "rope-scale",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "rope-freq-base",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "rope-freq-scale",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "yarn-orig-ctx",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "yarn-ext-factor",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "yarn-attn-factor",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "yarn-beta-fast",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "yarn-beta-slow",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "greedy",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "seed",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "top-k",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "top-p",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "temperature",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "dump-residual",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "dump-routing",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "no-capture",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "vision",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "vision-external",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "no-prompt-skip",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "prompt-cache",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "checkpoint-pool-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-prefault-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-slots",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountI32,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-min-free-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "ram-reserve-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-min-tokens",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountI32,
+    },
+    BasaltArgDoor {
+        name: "conversation-idle-seconds",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-disk-min-tokens",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountI32,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-disk-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-disk-queue-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::CountMib,
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-eviction",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["lru", "value"]),
+    },
+    BasaltArgDoor {
+        name: "conversation-cache-dir",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "vram-elastic",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "vram-segment-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "max-running",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "prompt-cache-every",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "turn-token",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "tail-role-token",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "short-read",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "suffix-draft",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "spec",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "drafter",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["mtp", "dflash2", "dmtp"]),
+    },
+    BasaltArgDoor {
+        name: "dmtp-weights",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["bf16", "nvfp4"]),
+    },
+    BasaltArgDoor {
+        name: "draft-vocab",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "draft-experts",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "relaxed-drafting",
+        form: BasaltArgForm::Optional,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "route-tail-skip",
+        form: BasaltArgForm::Optional,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "route-prior",
+        form: BasaltArgForm::Optional,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "grammar",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["on", "off"]),
+    },
+    BasaltArgDoor {
+        name: "script-filter",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["auto", "ban-cjk", "ban-latin", "off"]),
+    },
+    BasaltArgDoor {
+        name: "more-samplers",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["on", "off"]),
+    },
+    BasaltArgDoor {
+        name: "kv-pool",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "mtp-max-t",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "control-vector-scaled",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "control-vector",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "control-vector-layer-range",
+        form: BasaltArgForm::Two,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "cvec-mode",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["project", "add"]),
+    },
+    BasaltArgDoor {
+        name: "cvec-dir",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "prefill",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "no-pool",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "dump-mixed",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "dump-final-r",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "stage-timing",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "graph-only",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "gpu-only-full",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "stats",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "profile",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "wait-stats",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "gap-warnings",
+        form: BasaltArgForm::Optional,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "trace-ring",
+        form: BasaltArgForm::Optional,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "trace-dir",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "trace-gap-ms",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "decode-timing",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "draft-log",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "reproducible",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "force-zero-doorbell",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "ppl-base",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "ppl-out",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "gpu-stages",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "expert-profile-save",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "expert-profile-save-every",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "expert-cache",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "vram-reserve-mib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "peer-exclusive",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "no-prompt-split",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "peer-reserve-mib",
+        form: BasaltArgForm::List,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "adapt-every",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "adapt-decay",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "prefill-cpu-share",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::F64,
+    },
+    BasaltArgDoor {
+        name: "adapt-swaps",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "peer-adapt-swaps",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "pool-workers",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "pool-affinity",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Choice(&["auto", "p-cores", "all"]),
+    },
+    BasaltArgDoor {
+        name: "mmap-experts",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "shared-expert-arena",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "resident-cpu-experts",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "resident-experts",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "resident-budget-gib",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-batch-check",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-drafter-gpu",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "diag-dump",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "diag-fixed-experts",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-gpu-check",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-gpu-cut",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "diag-gpu-ref",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "diag-gpu-same",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-gpu-trace",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "diag-logits",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "diag-main-card-bits",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-rows",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "diag-serial-prompt",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-teacher",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-tier-frozen",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-sleep-refuse",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "diag-tier-ram",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "diag-tier-vram",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "diag-tree-verify",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "image",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "image-at",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "image-pad-id",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "prefill-until",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int64,
+    },
+    BasaltArgDoor {
+        name: "spec-corrupt",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::Int32,
+    },
+    BasaltArgDoor {
+        name: "spec-oracle",
+        form: BasaltArgForm::Value,
+        kind: BasaltArgKind::String,
+    },
+    BasaltArgDoor {
+        name: "version",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+    BasaltArgDoor {
+        name: "list-flags",
+        form: BasaltArgForm::Switch,
+        kind: BasaltArgKind::Custom,
+    },
+];
+
+/// Basalt server options (`flags.toml` `[server]`) whose names are also
+/// engine doors. `serve/config.py` classifies them before `engine_words`, so
+/// they must never be mapped as engine argv doors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BasaltServerOptionScope {
+    /// `model`, `alias`: accepted in a model entry; refused in `engine{}`.
+    ModelEntry,
+    /// `scope = "entry"`: server options accepted in `engine{}` and model entries.
+    Entry,
+    /// Scope `server` (default) or `command-line`: refused in `engine{}` and model entries.
+    ServerOnly,
+}
+
+/// `flags.toml` `[server]` entries with `scope = "model-entry"`.
+const BASALT_SERVER_MODEL_ENTRY_OPTIONS: &[&str] = &["model", "alias"];
+
+/// `flags.toml` `[server]` entries with `scope = "entry"`.
+const BASALT_SERVER_ENTRY_OPTIONS: &[&str] = &[
+    "answer-room",
+    "fit-max-tokens",
+    "frequency-penalty",
+    "gpu",
+    "gpu-mode",
+    "gpu-share",
+    "grammar",
+    "idle-sleep",
+    "idle-unload",
+    "kv-pool",
+    "max-running",
+    "media-cache",
+    "min-free-vram-mib",
+    "min-p",
+    "penalty-last-n",
+    "presence-penalty",
+    "reasoning-budget-tokens",
+    "reasoning-effort",
+    "reasoning-wrap-up",
+    "repetition-penalty",
+    "seed",
+    "temperature",
+    "thinking-loop-tokens",
+    "thinking-max-codeblocks",
+    "top-k",
+    "top-p",
+    "video-max-tokens",
+    "vision",
+    "vision-exe",
+];
+
+/// `flags.toml` `[server]` entries that are server-only (scope `server`/default)
+/// or command-line only.
+const BASALT_SERVER_ONLY_OPTIONS: &[&str] = &[
+    "allowed-host",
+    "api-key",
+    "api-key-file",
+    "config",
+    "cors-origin",
+    "cost-cache-hit",
+    "cost-cache-write",
+    "cost-in",
+    "cost-out",
+    "debug",
+    "dynatemp-exponent",
+    "dynatemp-max",
+    "dynatemp-min",
+    "engine-bin",
+    "force-call-on-reopen",
+    "gbnf-grammar",
+    "health-loading",
+    "host",
+    "image-dir",
+    "image-remote-only",
+    "image-url-host",
+    "lazy",
+    "max-loaded-models",
+    "max-payload-mib",
+    "max-queue",
+    "mock-engine",
+    "model-cache-mib",
+    "more-samplers",
+    "open",
+    "pool-spread",
+    "port",
+    "queue-timeout",
+    "request-lines",
+    "script",
+    "session-headers",
+    "smoothing-curve",
+    "smoothing-factor",
+    "thinking-temperature",
+    "tokenizer",
+    "top-a",
+    "totals-file",
+    "totals-reset",
+    "tfs",
+    "typical",
+    "web-host",
+    "web-port",
+    "xtc-probability",
+    "xtc-threshold",
+];
+
+/// Where `serve/config.py` classifies one normalized config key from its
+/// `[server]` table: model-entry option, entry-scoped server option, or
+/// server-only option. `None` means the key is an engine flag.
+fn basalt_server_option(name: &str) -> Option<BasaltServerOptionScope> {
+    if BASALT_SERVER_MODEL_ENTRY_OPTIONS.contains(&name) {
+        Some(BasaltServerOptionScope::ModelEntry)
+    } else if BASALT_SERVER_ENTRY_OPTIONS.contains(&name) {
+        Some(BasaltServerOptionScope::Entry)
+    } else if BASALT_SERVER_ONLY_OPTIONS.contains(&name) {
+        Some(BasaltServerOptionScope::ServerOnly)
+    } else {
+        None
+    }
+}
+
+/// The Basalt row-only keys the import never emits and `--apply` preserves
+/// byte-verbatim; `model` and `serve_model` are also preserved when the config
+/// omits them and are excluded from stale `basalt_*` deletion.
+const BASALT_PRESERVE_KEYS: &[&str] = &[
+    "basalt_python",
+    "basalt_cwd",
+    "basalt_exe",
+    "model",
+    "serve_model",
+];
+
+/// The Basalt lane: the v2 config's `models[0]` typed legs map to `model`, `serve_model`,
+/// `basalt_parallel`, `basalt_vision`, `basalt_sampling`, and verified engine
+/// flags map to `basalt_engine_args`. Harness-owned server/model keys drop by name;
+/// stale `basalt_*` keys delete outside the preserve-list.
+const BASALT_LANE: ImportLane = ImportLane {
+    engine: "basalt",
+    mapped: &[
+        KnobMap {
+            profile_key: "engine",
+            row_key: "basalt_engine_args",
+        },
+        KnobMap {
+            profile_key: "model",
+            row_key: "model",
+        },
+        KnobMap {
+            profile_key: "alias",
+            row_key: "serve_model",
+        },
+        KnobMap {
+            profile_key: "parallel",
+            row_key: "basalt_parallel",
+        },
+        KnobMap {
+            profile_key: "max-running",
+            row_key: "basalt_parallel",
+        },
+        KnobMap {
+            profile_key: "vision",
+            row_key: "basalt_vision",
+        },
+        KnobMap {
+            profile_key: "max-context",
+            row_key: "basalt_engine_args",
+        },
+        KnobMap {
+            profile_key: "kv",
+            row_key: "basalt_engine_args",
+        },
+        KnobMap {
+            profile_key: "temperature",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "top-p",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "top-k",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "min-p",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "presence-penalty",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "frequency-penalty",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "repetition-penalty",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "penalty-last-n",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "seed",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "reasoning-budget-tokens",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "thinking-loop-tokens",
+            row_key: "basalt_sampling",
+        },
+        KnobMap {
+            profile_key: "answer-room",
+            row_key: "basalt_sampling",
+        },
+    ],
+    harness_owned: &["host", "port", "gpu", "idle-unload", "fit-max-tokens"],
+    launcher_only: &[],
+    preserve_keys: BASALT_PRESERVE_KEYS,
+    replace_keys: &[],
+    stale_prefix: Some("basalt_"),
+    require_model_name: false,
+    refuse_vision_conflict: false,
+    vision: &[],
+};
+
+const DROPPED_NOTE_DEFAULT: &str = "bind, port, key and log home are harness-forced";
+const DROPPED_NOTE_BASALT: &str =
+    "bind, port, GPU, residency, memory budget, and harness-owned server flags are harness-forced";
+
 /// One profile read into the shared skeleton's structured field list: the row
 /// fields the profile can carry, in render order, plus the honesty notes. The
 /// emit path prints all of it; the apply path merges only
@@ -483,12 +1554,17 @@ struct ImportReport {
     /// The `key: value` pairs the profile declares, in the order they render.
     fields: Vec<(String, String)>,
     /// Harness-owned profile keys found and dropped (named, never obeyed).
-    dropped: Vec<&'static str>,
+    dropped: Vec<String>,
     /// Keys the renderer has no knob for, each one reported on stdout.
     unmapped: Vec<String>,
     /// True when the profile carries no `model_name` at all: stdout says the
     /// row must supply `serve_model`; apply then simply leaves the row's own.
     serve_model_absent: bool,
+    /// The profile setting that supplies `serve_model` when present: `model_name`
+    /// for strata/xolotl, `alias` for Basalt.
+    serve_model_source: &'static str,
+    /// The dropped-line reason sentence for this lane.
+    dropped_note: &'static str,
 }
 
 /// Reads one JSON profile through the shared reader: a BOM is ignored, the same
@@ -916,9 +1992,11 @@ fn import_profile(lane: &ImportLane, profile_path: &Path) -> Result<ImportReport
     add_unmapped_root_keys(lane, &root, &owned, &mut unmapped);
     Ok(ImportReport {
         fields,
-        dropped: owned,
+        dropped: owned.iter().map(|name| (*name).to_string()).collect(),
         unmapped,
         serve_model_absent,
+        serve_model_source: "model_name",
+        dropped_note: DROPPED_NOTE_DEFAULT,
     })
 }
 
@@ -1042,9 +2120,11 @@ fn llama_import(config_path: &Path) -> Result<ImportReport, String> {
     }
     Ok(ImportReport {
         fields,
-        dropped: owned,
+        dropped: owned.iter().map(|name| (*name).to_string()).collect(),
         unmapped,
         serve_model_absent: false,
+        serve_model_source: "model_name",
+        dropped_note: DROPPED_NOTE_DEFAULT,
     })
 }
 
@@ -1106,6 +2186,908 @@ fn llama_header(config_path: &Path) -> String {
     )
 }
 
+/// The config-name normalization `serve/config.py` uses: trim, lowercase,
+/// underscore to dash, drop a leading `--`.
+fn basalt_config_name(key: &str) -> String {
+    key.trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .trim_start_matches("--")
+        .to_string()
+}
+
+/// Looks up one verified Basalt engine argv door by its normalized name.
+fn basalt_arg_door(name: &str) -> Option<&'static BasaltArgDoor> {
+    BASALT_ARG_DOORS.iter().find(|door| door.name == name)
+}
+
+/// The integer payload of a JSON number only when it is an integer.
+fn basalt_json_whole(number: &serde_json::Number) -> Option<i128> {
+    number
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| number.as_u64().map(i128::from))
+}
+
+/// Parses a decimal integer word the engine accepts (`-?[0-9]+`).
+fn basalt_parse_decimal(text: &str) -> Option<i128> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let start = usize::from(bytes[0] == b'-');
+    if start == bytes.len() || !bytes[start..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    text.parse::<i128>().ok()
+}
+
+/// Rejects an engine-arg value that cannot ride one `basalt_engine_args` entry.
+fn basalt_word(text: &str, key: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err(format!("`{key}` expects a non-empty value"));
+    }
+    if text.chars().any(|c| c.is_whitespace()) {
+        return Err(format!(
+            "`{key}` value contains whitespace; `basalt_engine_args` entries carry one word each"
+        ));
+    }
+    if text.contains(',') {
+        return Err(format!(
+            "`{key}` value contains a comma and cannot ride comma-separated `basalt_engine_args`"
+        ));
+    }
+    if text.starts_with("--") {
+        return Err(format!(
+            "`{key}` value starts with `--` and would be read as an engine flag"
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// Splits a flag and value into `basalt_engine_args` entries: separate entries
+/// normally, and the `--flag=value` form when the value starts with a single
+/// dash (`-1`), because a bare single-dash entry is refused as short-option
+/// shape.
+fn basalt_flag_value(flag: &str, text: String) -> Vec<String> {
+    if text.starts_with('-') {
+        vec![format!("{flag}={text}")]
+    } else {
+        vec![flag.to_string(), text]
+    }
+}
+
+/// Validates one engine-flag value against its flags.toml type and returns the
+/// word the engine parser expects.
+fn basalt_scalar_text(
+    kind: BasaltArgKind,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<String, String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let text = basalt_word(text, key)?;
+            match kind {
+                BasaltArgKind::String | BasaltArgKind::Custom => Ok(text),
+                BasaltArgKind::Int32 => {
+                    let Some(number) = basalt_parse_decimal(&text) else {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    };
+                    if !(i32::MIN as i128..=i32::MAX as i128).contains(&number) {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::Int64 => {
+                    let Some(number) = basalt_parse_decimal(&text) else {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    };
+                    if !(i64::MIN as i128..=i64::MAX as i128).contains(&number) {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::CountI32 => {
+                    let Some(number) = basalt_parse_decimal(&text) else {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    };
+                    if !(0..=i32::MAX as i128).contains(&number) {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::CountMib => {
+                    let Some(number) = basalt_parse_decimal(&text) else {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    };
+                    let limit = ((i64::MAX as u64) / (1024 * 1024)) as i128;
+                    if !(0..=limit).contains(&number) {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::F64 => {
+                    let Ok(number) = text.parse::<f64>() else {
+                        return Err(format!("`{key}` needs a finite number"));
+                    };
+                    if !number.is_finite() {
+                        return Err(format!("`{key}` needs a finite number"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::Choice(choices) => {
+                    if choices.contains(&text.as_str()) {
+                        Ok(text)
+                    } else {
+                        Err(format!(
+                            "`{key}` must be one of {}: {text}",
+                            choices.join(", ")
+                        ))
+                    }
+                }
+            }
+        }
+        serde_json::Value::Number(number) => {
+            let text = number.to_string();
+            match kind {
+                BasaltArgKind::String | BasaltArgKind::Custom => Ok(text),
+                BasaltArgKind::Int32 => {
+                    let Some(whole) = basalt_json_whole(number) else {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    };
+                    if !(i32::MIN as i128..=i32::MAX as i128).contains(&whole) {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::Int64 => {
+                    let Some(whole) = basalt_json_whole(number) else {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    };
+                    if !(i64::MIN as i128..=i64::MAX as i128).contains(&whole) {
+                        return Err(format!("`{key}` needs an integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::CountI32 => {
+                    let Some(whole) = number.as_u64() else {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    };
+                    if whole > i32::MAX as u64 {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::CountMib => {
+                    let Some(whole) = number.as_u64() else {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    };
+                    if whole > (i64::MAX as u64) / (1024 * 1024) {
+                        return Err(format!("`{key}` needs a nonnegative integer within range"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::F64 => {
+                    let Some(number) = number.as_f64() else {
+                        return Err(format!("`{key}` needs a finite number"));
+                    };
+                    if !number.is_finite() {
+                        return Err(format!("`{key}` needs a finite number"));
+                    }
+                    Ok(text)
+                }
+                BasaltArgKind::Choice(choices) => Err(format!(
+                    "`{key}` must be one of {}: {text}",
+                    choices.join(", ")
+                )),
+            }
+        }
+        _ => Err(format!("`{key}` expects a string or number")),
+    }
+}
+
+/// Converts one verified engine flag value to engine argv words, following
+/// `serve/config.py::engine_words`: switches are true/false, optional flags
+/// take a bare flag or one value, two-value flags take a list of two, and list
+/// flags take one scalar value (a comma-bearing list cannot ride
+/// `basalt_engine_args` and is refused by name).
+fn basalt_door_words(
+    door: &BasaltArgDoor,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let flag = format!("--{}", door.name);
+    match door.form {
+        BasaltArgForm::Switch => match value {
+            serde_json::Value::Bool(true) => Ok(vec![flag]),
+            serde_json::Value::Bool(false) => Ok(Vec::new()),
+            _ => Err(format!("`{key}` expects true or false (a switch)")),
+        },
+        BasaltArgForm::Optional => match value {
+            serde_json::Value::Bool(true) => Ok(vec![flag]),
+            serde_json::Value::Bool(false) => Ok(Vec::new()),
+            _ => Ok(basalt_flag_value(
+                &flag,
+                basalt_scalar_text(door.kind, key, value)?,
+            )),
+        },
+        BasaltArgForm::Value => match value {
+            serde_json::Value::Bool(_) => Err(format!("`{key}` takes a value, not true/false")),
+            serde_json::Value::Array(_) => Err(format!("`{key}` takes one value, not a list")),
+            _ => Ok(basalt_flag_value(
+                &flag,
+                basalt_scalar_text(door.kind, key, value)?,
+            )),
+        },
+        BasaltArgForm::List => match value {
+            serde_json::Value::Bool(_) => Err(format!("`{key}` takes a value, not true/false")),
+            serde_json::Value::Array(items) => {
+                if items.is_empty() {
+                    return Err(format!(
+                        "`{key}` expects a nonnegative integer or a list of nonnegative integers"
+                    ));
+                }
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(number) = item.as_u64() else {
+                        return Err(format!("`{key}` expects a list of nonnegative integers"));
+                    };
+                    parts.push(number.to_string());
+                }
+                Err(format!(
+                    "`{key}` list value `{}` contains commas and cannot ride comma-separated `basalt_engine_args`; give one integer or do not map it",
+                    parts.join(",")
+                ))
+            }
+            serde_json::Value::Null | serde_json::Value::Object(_) => {
+                Err(format!("`{key}` expects a string or number"))
+            }
+            _ => Ok(basalt_flag_value(
+                &flag,
+                basalt_scalar_text(door.kind, key, value)?,
+            )),
+        },
+        BasaltArgForm::Two => match value {
+            serde_json::Value::Array(items) if items.len() == 2 => {
+                let first = basalt_scalar_text(BasaltArgKind::Custom, key, &items[0])?;
+                let second = basalt_scalar_text(BasaltArgKind::Custom, key, &items[1])?;
+                if second.starts_with('-') {
+                    return Err(format!(
+                        "`{key}` second value starts with a single dash and cannot ride `basalt_engine_args`"
+                    ));
+                }
+                if first.starts_with('-') {
+                    Ok(vec![format!("{flag}={first}"), second])
+                } else {
+                    Ok(vec![flag, first, second])
+                }
+            }
+            _ => Err(format!("`{key}` must be a list of two values [start, end]")),
+        },
+    }
+}
+
+/// Validates one `basalt_sampling` value with the same accept/refuse rules as
+/// `src/engine/basalt.rs::sampling_object`: `answer-room` is `auto` or a whole
+/// number; every other key is a JSON number.
+fn basalt_sampling_value(
+    qualified: &str,
+    key: &str,
+    name: &str,
+    value: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if !BASALT_SAMPLING_KEYS.contains(&name) {
+        return Err(format!(
+            "{qualified}: `basalt_sampling` `{key}` is not a sampling default; the knob models only {}",
+            BASALT_SAMPLING_KEYS.join(", ")
+        ));
+    }
+    if name == "answer-room" {
+        let whole = value.as_u64().is_some();
+        let auto = matches!(value.as_str(), Some("auto"));
+        if !whole && !auto {
+            return Err(format!(
+                "{qualified}: `basalt_sampling` `{key}` must map to `auto` or a whole number of tokens: {value}"
+            ));
+        }
+    } else if !matches!(value, serde_json::Value::Number(_)) {
+        return Err(format!(
+            "{qualified}: `basalt_sampling` `{key}` must map to a number: {value}"
+        ));
+    }
+    Ok(value.clone())
+}
+
+/// Refuses a known foreign sampling option the harness door cannot carry.
+fn basalt_foreign_sampling(qualified: &str, key: &str) -> String {
+    format!(
+        "{qualified}: `basalt_sampling` `{key}` is not a sampling default; the knob models only {}",
+        BASALT_SAMPLING_KEYS.join(", ")
+    )
+}
+
+/// Validates a `basalt_parallel` slot count (whole number 1..=8).
+fn basalt_slot_value(qualified: &str, value: &serde_json::Value) -> Result<u32, String> {
+    let whole = match value {
+        serde_json::Value::Number(number) => {
+            let Some(number) = number.as_u64() else {
+                return Err(format!(
+                    "{qualified}: `basalt_parallel` must be a whole number {}..={}: {value}",
+                    crate::engine::basalt::MAX_RUNNING_MIN,
+                    crate::engine::basalt::MAX_RUNNING_MAX
+                ));
+            };
+            number
+        }
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!(
+                    "{qualified}: `basalt_parallel` must be a whole number {}..={}: {value}",
+                    crate::engine::basalt::MAX_RUNNING_MIN,
+                    crate::engine::basalt::MAX_RUNNING_MAX
+                ));
+            }
+            text.parse::<u64>().map_err(|_| {
+                format!(
+                    "{qualified}: `basalt_parallel` must be a whole number {}..={}: {value}",
+                    crate::engine::basalt::MAX_RUNNING_MIN,
+                    crate::engine::basalt::MAX_RUNNING_MAX
+                )
+            })?
+        }
+        _ => {
+            return Err(format!(
+                "{qualified}: `basalt_parallel` must be a whole number {}..={}: {value}",
+                crate::engine::basalt::MAX_RUNNING_MIN,
+                crate::engine::basalt::MAX_RUNNING_MAX
+            ));
+        }
+    };
+    if !(u64::from(crate::engine::basalt::MAX_RUNNING_MIN)
+        ..=u64::from(crate::engine::basalt::MAX_RUNNING_MAX))
+        .contains(&whole)
+    {
+        return Err(format!(
+            "{qualified}: `basalt_parallel` must be a whole number {}..={}: {value}",
+            crate::engine::basalt::MAX_RUNNING_MIN,
+            crate::engine::basalt::MAX_RUNNING_MAX
+        ));
+    }
+    Ok(whole as u32)
+}
+
+/// Validates a Basalt `vision` mode: off, dynamic, cpu, or a GPU number.
+fn basalt_vision_value(qualified: &str, value: &serde_json::Value) -> Result<String, String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let text = text.trim().to_ascii_lowercase();
+            if matches!(text.as_str(), "off" | "dynamic" | "cpu") {
+                return Ok(text);
+            }
+            if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
+                let number = text.parse::<u64>().map_err(|_| {
+                    format!(
+                        "{qualified}: `basalt_vision` vision mode must be off, dynamic, cpu, or a GPU number (got {value})"
+                    )
+                })?;
+                return Ok(number.to_string());
+            }
+            Err(format!(
+                "{qualified}: `basalt_vision` vision mode must be off, dynamic, cpu, or a GPU number (got {value})"
+            ))
+        }
+        serde_json::Value::Number(number) => {
+            let Some(number) = number.as_u64() else {
+                return Err(format!(
+                    "{qualified}: `basalt_vision` vision mode must be off, dynamic, cpu, or a GPU number (got {value})"
+                ));
+            };
+            Ok(number.to_string())
+        }
+        _ => Err(format!(
+            "{qualified}: `basalt_vision` vision mode must be off, dynamic, cpu, or a GPU number (got {value})"
+        )),
+    }
+}
+
+/// Blanks `//` comments outside quoted strings, matching
+/// `serve/util/config_json.py`, so Basalt config files with comments read.
+fn basalt_strip_comments(text: &str) -> Result<String, String> {
+    if !text.contains("//") {
+        return Ok(text.to_string());
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut quoted = false;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if quoted && byte == b'\\' {
+            out.push(byte);
+            i += 1;
+            if i < bytes.len() {
+                out.push(bytes[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            quoted = !quoted;
+            out.push(byte);
+            i += 1;
+            continue;
+        }
+        if !quoted && byte == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            let end = bytes[i..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(bytes.len(), |offset| i + offset);
+            out.resize(out.len() + (end - i), b' ');
+            i = end;
+            continue;
+        }
+        out.push(byte);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|error| format!("config comments are not valid UTF-8: {error}"))
+}
+
+/// Reads one Basalt v2 config object through the engine's rules: BOM ignored,
+/// `//` comments blanked, version and top-level keys checked by name.
+fn read_basalt_config(
+    config_path: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let text = std::fs::read_to_string(config_path)
+        .map_err(|error| format!("cannot read {}: {error}", config_path.display()))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let text = basalt_strip_comments(text)?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not valid JSON: {error}", config_path.display()))?;
+    let root = value.as_object().cloned().ok_or_else(|| {
+        format!(
+            "{} is not a JSON object config: expected {{\"version\": 2, \"models\": [...]}}",
+            config_path.display()
+        )
+    })?;
+    if let Some(version) = root.get("version") {
+        let serde_json::Value::Number(number) = version else {
+            return Err(format!(
+                "{}: `version` must be a whole number",
+                config_path.display()
+            ));
+        };
+        let whole = if number.is_u64() {
+            number.as_u64().unwrap_or(0)
+        } else if number.is_i64() {
+            let signed = number.as_i64().unwrap_or(0);
+            if signed > 2 {
+                return Err(format!(
+                    "{}: this is a v{signed} config; this Basalt reads v2",
+                    config_path.display()
+                ));
+            }
+            return Err(format!(
+                "{}: Basalt requires v2 config",
+                config_path.display()
+            ));
+        } else {
+            return Err(format!(
+                "{}: `version` must be a whole number",
+                config_path.display()
+            ));
+        };
+        if whole > 2 {
+            return Err(format!(
+                "{}: this is a v{whole} config; this Basalt reads v2",
+                config_path.display()
+            ));
+        }
+        if whole < 2 {
+            return Err(format!(
+                "{}: Basalt requires v2 config",
+                config_path.display()
+            ));
+        }
+    }
+    if root.contains_key("v") || !root.contains_key("models") {
+        return Err(format!(
+            "{}: Basalt requires v2 config",
+            config_path.display()
+        ));
+    }
+    for key in root.keys() {
+        if !matches!(key.as_str(), "version" | "server" | "engine" | "models") {
+            return Err(format!(
+                "{}: unexpected top-level key `{key}`",
+                config_path.display()
+            ));
+        }
+    }
+    Ok(root)
+}
+
+/// Reads one Basalt v2 server config into the shared [`ImportReport`] field
+/// list through [`BASALT_LANE`]: flattens `models[0]`, maps the typed legs and
+/// verified engine argv doors, drops harness-owned keys by name, and reports
+/// what has no door.
+fn basalt_import(config_path: &Path) -> Result<ImportReport, String> {
+    let lane = &BASALT_LANE;
+    let root = read_basalt_config(config_path)?;
+    let path = config_path.display();
+    let mut fields: Vec<(String, String)> = Vec::new();
+    fields.push(("engine".to_string(), lane.engine.to_string()));
+    let mut dropped: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+
+    let models = root
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            format!("{path}: `models` must be a list of at least one object with a `model` key")
+        })?;
+    if models.is_empty() || !models.iter().all(serde_json::Value::is_object) {
+        return Err(format!(
+            "{path}: `models` must be a list of at least one object with a `model` key"
+        ));
+    }
+    for index in 1..models.len() {
+        notes.push(format!("models[{index}] (import maps models[0] only)"));
+    }
+    let entry = models[0].as_object().expect("checked above");
+
+    let model = entry
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            format!("{path}: models[0]: `model` must be a non-empty string naming the model file")
+        })?;
+    let model_spellings: Vec<&str> = entry
+        .keys()
+        .map(String::as_str)
+        .filter(|key| basalt_config_name(key) == "model")
+        .collect();
+    if model_spellings.len() > 1 {
+        return Err(format!(
+            "{path}: models[0]: `model` is spelled twice ({:?} and {:?}); one normalized `model` key",
+            model_spellings[0], model_spellings[1]
+        ));
+    }
+    fields.push((lane.mapped_row("model").to_string(), model.to_string()));
+    let alias_spellings: Vec<&str> = entry
+        .keys()
+        .map(String::as_str)
+        .filter(|key| basalt_config_name(key) == "alias")
+        .collect();
+    if alias_spellings.len() > 1 {
+        return Err(format!(
+            "{path}: models[0]: `alias` is spelled twice ({:?} and {:?}); one normalized `alias` key",
+            alias_spellings[0], alias_spellings[1]
+        ));
+    }
+    let mut serve_model_absent = true;
+    if let Some(alias_key) = alias_spellings.first() {
+        let alias = entry
+            .get(*alias_key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("{path}: models[0].{alias_key} must be a non-empty string"))?;
+        fields.push((lane.mapped_row("alias").to_string(), alias.to_string()));
+        serve_model_absent = false;
+    }
+
+    let mut sampling_shared: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut sampling_entry: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut args_shared: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut args_entry: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut slot_shared: Option<(String, u32)> = None;
+    let mut slot_entry: Option<(String, u32)> = None;
+    let mut vision_shared: Option<String> = None;
+    let mut vision_entry: Option<String> = None;
+
+    if let Some(server) = root.get("server") {
+        let server = server
+            .as_object()
+            .ok_or_else(|| format!("{path}: `server` must be an object"))?;
+        for key in server.keys() {
+            let qualified = format!("server.{key}");
+            let name = basalt_config_name(key);
+            if name.is_empty() {
+                notes.push(format!("{qualified} (empty key)"));
+                continue;
+            }
+            if name == "host" || name == "port" {
+                dropped.push(qualified);
+                continue;
+            }
+            let flag = format!("--{name}");
+            if crate::engine::policy::forbidden_basalt_server_flag(&flag).is_some() {
+                dropped.push(qualified);
+                continue;
+            }
+            notes.push(format!("{qualified} (server option has no row door)"));
+        }
+    }
+
+    if let Some(engine) = root.get("engine") {
+        let engine = engine
+            .as_object()
+            .ok_or_else(|| format!("{path}: `engine` must be an object"))?;
+        let mut slot_origin: Option<String> = None;
+        let mut vision_seen = false;
+        for (key, value) in engine {
+            let qualified = format!("engine.{key}");
+            let name = basalt_config_name(key);
+            if name.is_empty() {
+                notes.push(format!("{qualified} (empty key)"));
+                continue;
+            }
+            if matches!(
+                name.as_str(),
+                "host" | "port" | "gpu" | "idle-unload" | "fit-max-tokens"
+            ) {
+                dropped.push(qualified);
+                continue;
+            }
+            if BASALT_SAMPLING_KEYS.contains(&name.as_str()) {
+                let checked = basalt_sampling_value(&qualified, key, &name, value)?;
+                if sampling_shared.insert(name.clone(), checked).is_some() {
+                    return Err(format!(
+                        "{qualified}: `basalt_sampling` `{name}` is spelled twice: one server option, one value"
+                    ));
+                }
+                continue;
+            }
+            if BASALT_FOREIGN_SAMPLING_KEYS.contains(&name.as_str()) {
+                return Err(basalt_foreign_sampling(&qualified, key));
+            }
+            if name == "vision" {
+                if vision_seen {
+                    return Err(format!(
+                        "{qualified}: `basalt_vision` `vision` is spelled twice"
+                    ));
+                }
+                vision_seen = true;
+                vision_shared = Some(basalt_vision_value(&qualified, value)?);
+                continue;
+            }
+            if name == "parallel" || name == "max-running" {
+                let count = basalt_slot_value(&qualified, value)?;
+                if let Some(previous) = &slot_origin {
+                    if previous != &name {
+                        return Err(format!(
+                            "{qualified}: engine declares both slot keys (`{previous}` and `{name}`)"
+                        ));
+                    }
+                    return Err(format!(
+                        "{qualified}: `basalt_parallel` slot key is spelled twice"
+                    ));
+                }
+                slot_origin = Some(name.clone());
+                slot_shared = Some((qualified, count));
+                continue;
+            }
+            let flag = format!("--{name}");
+            if crate::engine::policy::forbidden_basalt_server_flag(&flag).is_some() {
+                let owner = crate::engine::policy::basalt_server_arg_owner(&flag)
+                    .unwrap_or("the harness writes it");
+                return Err(format!(
+                    "{qualified}: `basalt_engine_args` refuses `{flag}` - harness-owned flag: {owner}; remove it from the config"
+                ));
+            }
+            match basalt_server_option(&name) {
+                Some(BasaltServerOptionScope::ModelEntry) => {
+                    return Err(format!(
+                        "{qualified}: a model-entry option, set it in a model entry"
+                    ));
+                }
+                Some(BasaltServerOptionScope::Entry) => {
+                    notes.push(format!("{qualified} (server option has no row door)"));
+                    continue;
+                }
+                Some(BasaltServerOptionScope::ServerOnly) => {
+                    return Err(format!(
+                        "{qualified}: a server option, set it under \"server\""
+                    ));
+                }
+                None => {}
+            }
+            if let Some(door) = basalt_arg_door(&name) {
+                if args_shared.contains_key(&name) {
+                    return Err(format!(
+                        "{qualified}: engine flag `--{name}` is spelled twice"
+                    ));
+                }
+                let words = basalt_door_words(door, &qualified, value)?;
+                args_shared.insert(name, (qualified, words));
+                continue;
+            }
+            notes.push(format!("{qualified} (no verified Basalt engine argv flag)"));
+        }
+    }
+
+    let mut slot_origin: Option<String> = None;
+    let mut vision_seen = false;
+    for (key, value) in entry {
+        let qualified = format!("models[0].{key}");
+        let name = basalt_config_name(key);
+        if name.is_empty() {
+            notes.push(format!("{qualified} (empty key)"));
+            continue;
+        }
+        if name == "model" || name == "alias" {
+            continue;
+        }
+        if matches!(name.as_str(), "gpu" | "idle-unload" | "fit-max-tokens") {
+            dropped.push(qualified);
+            continue;
+        }
+        if BASALT_SAMPLING_KEYS.contains(&name.as_str()) {
+            let checked = basalt_sampling_value(&qualified, key, &name, value)?;
+            if sampling_entry.insert(name.clone(), checked).is_some() {
+                return Err(format!(
+                    "{qualified}: `basalt_sampling` `{name}` is spelled twice: one server option, one value"
+                ));
+            }
+            continue;
+        }
+        if BASALT_FOREIGN_SAMPLING_KEYS.contains(&name.as_str()) {
+            return Err(basalt_foreign_sampling(&qualified, key));
+        }
+        if name == "vision" {
+            if vision_seen {
+                return Err(format!(
+                    "{qualified}: `basalt_vision` `vision` is spelled twice"
+                ));
+            }
+            vision_seen = true;
+            vision_entry = Some(basalt_vision_value(&qualified, value)?);
+            continue;
+        }
+        if name == "parallel" || name == "max-running" {
+            let count = basalt_slot_value(&qualified, value)?;
+            if let Some(previous) = &slot_origin {
+                if previous != &name {
+                    return Err(format!(
+                        "{qualified}: models[0] declares both slot keys (`{previous}` and `{name}`)"
+                    ));
+                }
+                return Err(format!(
+                    "{qualified}: `basalt_parallel` slot key is spelled twice"
+                ));
+            }
+            slot_origin = Some(name.clone());
+            slot_entry = Some((qualified, count));
+            continue;
+        }
+        let flag = format!("--{name}");
+        if crate::engine::policy::forbidden_basalt_server_flag(&flag).is_some() {
+            dropped.push(qualified);
+            continue;
+        }
+        match basalt_server_option(&name) {
+            Some(BasaltServerOptionScope::ModelEntry) => continue,
+            Some(BasaltServerOptionScope::Entry) => {
+                notes.push(format!("{qualified} (server option has no row door)"));
+                continue;
+            }
+            Some(BasaltServerOptionScope::ServerOnly) => {
+                return Err(format!(
+                    "{qualified}: a server option, set it under \"server\""
+                ));
+            }
+            None => {}
+        }
+        if let Some(door) = basalt_arg_door(&name) {
+            if args_entry.contains_key(&name) {
+                return Err(format!(
+                    "{qualified}: engine flag `--{name}` is spelled twice"
+                ));
+            }
+            let words = basalt_door_words(door, &qualified, value)?;
+            args_entry.insert(name, (qualified, words));
+            continue;
+        }
+        notes.push(format!("{qualified} (no verified Basalt engine argv flag)"));
+    }
+
+    if let Some((_, count)) = slot_entry.or(slot_shared) {
+        fields.push((lane.mapped_row("parallel").to_string(), count.to_string()));
+    }
+    if let Some(mode) = vision_entry.or(vision_shared) {
+        fields.push((lane.mapped_row("vision").to_string(), mode));
+    }
+    sampling_shared.extend(sampling_entry);
+    if !sampling_shared.is_empty() {
+        let mut map = serde_json::Map::new();
+        for (name, value) in sampling_shared {
+            map.insert(name, value);
+        }
+        let json = serde_json::to_string(&serde_json::Value::Object(map))
+            .map_err(|error| format!("{path}: cannot render `basalt_sampling`: {error}"))?;
+        fields.push((lane.mapped_row("temperature").to_string(), json));
+    }
+    args_shared.extend(args_entry);
+    let mut engine_words: Vec<String> = Vec::new();
+    for (_, (qualified, words)) in args_shared {
+        if words.is_empty() {
+            notes.push(format!(
+                "{qualified} (false switch emits no engine argument)"
+            ));
+        } else {
+            engine_words.extend(words);
+        }
+    }
+    if !engine_words.is_empty() {
+        let value = engine_words.join(", ");
+        crate::engine::basalt::check_engine_args_value("basalt", model, &value)
+            .map_err(|error| format!("{path} refuses basalt_engine_args: {error}"))?;
+        fields.push((lane.mapped_row("engine").to_string(), value));
+    }
+
+    dropped.sort();
+    dropped.dedup();
+    notes.sort();
+    notes.dedup();
+    Ok(ImportReport {
+        fields,
+        dropped,
+        unmapped: notes,
+        serve_model_absent,
+        serve_model_source: "alias",
+        dropped_note: DROPPED_NOTE_BASALT,
+    })
+}
+
+/// The Basalt lane's guidance header: the migration command, the v2 model-entry
+/// statement, the row-only copy-forward lines, and the stale-key rule.
+fn basalt_header(config_path: &Path) -> String {
+    format!(
+        "# basalt template row rendered by `simpleharn import basalt {}`.\n\
+         # The harness renders the v2 config's models[0] entry into the basalt_* keys\n\
+         # below; the bind host and port, GPU placement, idle unload, fit max tokens\n\
+         # and harness-owned server flags are harness-forced and never emitted.\n\
+         # Copy the scheduling keys (`category`, `vram_gb`, `cost`, `load_timeout`,\n\
+         # `launch_only_with_at_least_vram_free`, `min_turn`) and `name` from\n\
+         # the row you are replacing; `model` is emitted from the config's\n\
+         # `models[0].model` and replaced by `--apply`. `serve_model` rides the\n\
+         # config `alias`, and when the config omits `alias` the row's own\n\
+         # `serve_model` stays.\n\
+         # Copy `basalt_python:`, `basalt_cwd:` and `basalt_exe:` from the row you\n\
+         # are replacing; they are required row-only keys, never config fields, and\n\
+         # `--apply` preserves them byte-verbatim. `model` names the .basalt weights\n\
+         # file. Verified engine flags map to `basalt_engine_args:` as long options.\n\
+         # `--apply` deletes stale basalt_* keys outside `basalt_python`, `basalt_cwd`,\n\
+         # `basalt_exe`, `model` and `serve_model`.\n",
+        config_path.display()
+    )
+}
+
+/// Renders the row yaml for one Basalt v2 server config file (emit-only:
+/// stdout bytes, nothing written anywhere).
+///
+/// # Arguments
+///
+/// * `config_path` - the Basalt v2 server config to read.
+///
+/// # Returns
+///
+/// The yaml text (with its guidance comments), or the refusal sentence naming
+/// what made the file unusable as an import source.
+///
+/// # Errors
+///
+/// Unreadable file, invalid JSON, a v1/other-version config, a missing or
+/// malformed models entry, an invalid typed leg, a foreign sampling option,
+/// a forbidden or malformed engine flag, or a key with no verified door.
+pub fn basalt_yaml(config_path: &Path) -> Result<String, String> {
+    Ok(render_yaml(
+        &basalt_header(config_path),
+        &basalt_import(config_path)?,
+    ))
+}
+
 /// Renders the shared stdout document: the lane's guidance header, the field
 /// block (with the `serve_model` guidance line right after `engine` when the
 /// profile cannot carry one), then the honesty notes. The `--apply` path never
@@ -1116,14 +3098,16 @@ fn render_yaml(header: &str, import: &ImportReport) -> String {
     for (key, value) in &import.fields {
         out.push_str(&format!("{key}: {value}\n"));
         if key == "engine" && import.serve_model_absent {
-            out.push_str(
-                "# not mapped: model_name is absent — `serve_model` must come from the row\n",
-            );
+            out.push_str(&format!(
+                "# not mapped: {} is absent - `serve_model` must come from the row\n",
+                import.serve_model_source
+            ));
         }
     }
     if !import.dropped.is_empty() {
         out.push_str(&format!(
-            "# harness-owned, dropped (bind, port, key and log home are harness-forced): {}\n",
+            "# harness-owned, dropped ({}): {}\n",
+            import.dropped_note,
             import.dropped.join(", ")
         ));
     }
@@ -1226,6 +3210,9 @@ pub struct ApplyOutcome {
     /// True when the row already carried the block byte-for-byte: the commit
     /// short-circuited and nothing reached the disk.
     pub unchanged: bool,
+    /// The profile setting that names the served id: `model_name` for the
+    /// profile lanes, `alias` for Basalt.
+    pub identity_key: &'static str,
 }
 
 impl std::fmt::Display for ApplyOutcome {
@@ -1243,10 +3230,18 @@ impl std::fmt::Display for ApplyOutcome {
             )?;
         }
         if self.serve_model_absent {
-            write!(
-                f,
-                " \u{2014} note: profile declared no model_name; serve_model was not replaced"
-            )?;
+            if self.identity_key == "model_name" {
+                write!(
+                    f,
+                    " \u{2014} note: profile declared no model_name; serve_model was not replaced"
+                )?;
+            } else {
+                write!(
+                    f,
+                    " - note: profile declared no {}; serve_model was not replaced",
+                    self.identity_key
+                )?;
+            }
         }
         Ok(())
     }
@@ -1361,6 +3356,36 @@ pub fn apply_llama_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutco
     apply_import(&LLAMA_LANE, &import, row_path)
 }
 
+/// Merges the emitted Basalt template block into the live row file
+/// (`simpleharn import basalt <basalt_server_config.json> --apply <row.yaml>`).
+///
+/// The merge contract:
+///
+/// - preserved byte-verbatim or in place: `basalt_python`, `basalt_cwd`,
+///   `basalt_exe`, `model` when the config omits it, `serve_model` when the
+///   config omits `alias`, scheduling keys, and every unrelated line - comments,
+///   blank lines, inline notes and key order included;
+/// - replaced or added: `engine`, `model`, `serve_model`, and every emitted
+///   `basalt_parallel`, `basalt_vision`, `basalt_sampling`, and
+///   `basalt_engine_args` line, rewritten in place or appended in field order;
+/// - deleted: every stale `basalt_*` key outside the preserve-list
+///   (`basalt_python`, `basalt_cwd`, `basalt_exe`, `model`, `serve_model`); a
+///   refused merge deletes nothing;
+/// - refused, with a named reason and no partial write: missing or unreadable
+///   source or target, a v1/other-version or malformed config, a forbidden or
+///   malformed engine flag, a target the scan reader would not publish, an empty
+///   target, a target that is not a Basalt row, and a value no single yaml line
+///   could round-trip.
+///
+/// # Errors
+///
+/// The refusal sentence naming what refused the merge; on every refusal the
+/// target's bytes remain exactly what they were.
+pub fn apply_basalt_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
+    let import = basalt_import(config_path)?;
+    apply_import(&BASALT_LANE, &import, row_path)
+}
+
 /// Shared row merge used by every lane: `lane` names the target engine, the
 /// preserved row keys and the stale-key rule; `import` carries the emitted
 /// fields and the absent-`serve_model` flag.
@@ -1444,6 +3469,7 @@ fn apply_import(
         removed,
         serve_model_absent: import.serve_model_absent,
         unchanged: text == original,
+        identity_key: import.serve_model_source,
     })
 }
 
@@ -4984,5 +7010,1550 @@ strata_uncensored: false
             "the xolotl emit must never emit a context field: {yaml}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const BASALT_CONFIG: &str = r#"{
+        "version": 2,
+        "server": {
+            "host": "0.0.0.0",
+            "port": 8080
+        },
+        "engine": {
+            "expert-cache": "auto",
+            "prefill": "auto:8192",
+            "prefill-cpu-share": 0.6,
+            "resident-experts": true,
+            "vram-reserve-mib": 3072,
+            "conversation-cache-mib": 2048,
+            "conversation-cache-disk-mib": 4096
+        },
+        "models": [{
+            "model": "D:/Models/new.basalt",
+            "alias": "new-alias",
+            "gpu": 1,
+            "parallel": 4,
+            "vision": "dynamic",
+            "max-context": 262144,
+            "kv": "int8",
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "answer-room": "auto",
+            "idle-unload": 60,
+            "fit-max-tokens": true
+        }]
+    }"#;
+
+    fn basalt_validated_row(dir: &Path, yaml: &str) -> Result<(), String> {
+        let (mut map, problems) = parse_flat_yaml(yaml);
+        assert!(
+            problems.is_empty(),
+            "emitted yaml must scan clean: {problems:?}"
+        );
+        let weights = dir.join("m.basalt");
+        std::fs::write(&weights, b"w").expect("weights");
+        let python = dir.join("python.exe");
+        std::fs::write(&python, b"p").expect("python");
+        let engine = dir.join("basalt-engine.exe");
+        std::fs::write(&engine, b"e").expect("engine");
+        map.insert("model".to_string(), weights.to_string_lossy().into_owned());
+        map.entry("serve_model".to_string())
+            .or_insert_with(|| "basalt-test".to_string());
+        map.insert(
+            "basalt_python".to_string(),
+            python.to_string_lossy().into_owned(),
+        );
+        map.insert("basalt_cwd".to_string(), dir.to_string_lossy().into_owned());
+        map.insert(
+            "basalt_exe".to_string(),
+            engine.to_string_lossy().into_owned(),
+        );
+        map.insert("vram_gb".to_string(), "10.0".to_string());
+        map.insert("cost".to_string(), "fixed".to_string());
+        map.insert("category".to_string(), "WORK".to_string());
+        let entry = crate::model::ModelEntry::from_flat(&map, "basalt-test")
+            .map_err(|error| error.to_string())?;
+        crate::engine::basalt::validate_row(&entry)
+            .map(|_| ())
+            .map_err(|error| error.into_engine_error().to_string())
+    }
+
+    #[test]
+    fn basalt_v2_config_maps_typed_legs_verified_engine_args_and_drops_harness_keys() {
+        let dir = crate::testutil::temp_dir("import-basalt-map");
+        let config = write_fixture(&dir, "config.json", BASALT_CONFIG);
+        let yaml = basalt_yaml(&config).expect("basalt import");
+        let expected_fields = [
+            "engine: basalt\n",
+            "model: D:/Models/new.basalt\n",
+            "serve_model: new-alias\n",
+            "basalt_parallel: 4\n",
+            "basalt_vision: dynamic\n",
+            "basalt_sampling: {\"answer-room\":\"auto\",\"temperature\":0.7,\"top-p\":0.9}\n",
+            "basalt_engine_args: --conversation-cache-disk-mib, 4096, --conversation-cache-mib, 2048, --expert-cache, auto, --kv, int8, --max-context, 262144, --prefill, auto:8192, --prefill-cpu-share, 0.6, --resident-experts, --vram-reserve-mib, 3072\n",
+        ];
+        for field in expected_fields {
+            assert!(
+                yaml.contains(field),
+                "missing emitted field `{field}` in:\n{yaml}"
+            );
+        }
+        assert!(
+            yaml.contains(
+                "# harness-owned, dropped (bind, port, GPU, residency, memory budget, and harness-owned server flags are harness-forced): models[0].fit-max-tokens, models[0].gpu, models[0].idle-unload, server.host, server.port\n"
+            ),
+            "dropped keys must be named by name: {yaml}"
+        );
+        assert!(
+            !yaml.contains("host:") && !yaml.contains("port:") && !yaml.contains("gpu:"),
+            "harness-owned keys must never be emitted: {yaml}"
+        );
+        assert!(
+            !yaml.contains("8080") && !yaml.contains("0.0.0.0"),
+            "dropped values must never be emitted: {yaml}"
+        );
+        basalt_validated_row(&dir, &yaml).expect("emitted Basalt row validates");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_sampling_map_accepts_the_door_and_refuses_bad_values_by_name() {
+        let dir = crate::testutil::temp_dir("import-basalt-sampling");
+        let all = write_fixture(
+            &dir,
+            "all.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt",
+                "temperature":0.7,"top_p":0.9,"top-k":20,"min-p":0.05,
+                "presence_penalty":0.1,"frequency-penalty":0.2,
+                "repetition_penalty":1.1,"penalty-last-n":64,"seed":7,
+                "reasoning_budget_tokens":2048,"thinking-loop-tokens":64,
+                "answer-room":"auto"}]}"#,
+        );
+        let yaml = basalt_yaml(&all).expect("sampling map");
+        let expected = "basalt_sampling: {\"answer-room\":\"auto\",\"frequency-penalty\":0.2,\"min-p\":0.05,\"penalty-last-n\":64,\"presence-penalty\":0.1,\"reasoning-budget-tokens\":2048,\"repetition-penalty\":1.1,\"seed\":7,\"temperature\":0.7,\"thinking-loop-tokens\":64,\"top-k\":20,\"top-p\":0.9}\n";
+        assert!(
+            yaml.contains(expected),
+            "canonical sampling map missing: {yaml}"
+        );
+        basalt_validated_row(&dir, &yaml).expect("sampling map validates");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = crate::testutil::temp_dir("import-basalt-sampling-refuse");
+        let bad_bodies = [
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","temperature":"hot"}]}"#,
+                "temperature",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":true}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":false}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":2048.5}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":-3}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":"never"}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","answer-room":"2048"}]}"#,
+                "answer-room",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","top-p":0.9,"top_p":0.5}]}"#,
+                "top-p",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","reasoning-effort":"high"}]}"#,
+                "reasoning-effort",
+            ),
+        ];
+        for (index, (body, needle)) in bad_bodies.iter().enumerate() {
+            let config = write_fixture(&dir, &format!("bad-{index}.json"), body);
+            let error = basalt_yaml(&config).expect_err("bad sampling must refuse");
+            assert!(
+                error.contains("basalt_sampling") && error.contains(needle),
+                "bad sampling refused blind: {error}"
+            );
+        }
+        let unknown = write_fixture(
+            &dir,
+            "unknown.json",
+            r#"{"version":2,"models":[{"model":"m.basalt","mystery":1}]}"#,
+        );
+        let yaml = basalt_yaml(&unknown).expect("unknown key reports not mapped");
+        assert!(
+            yaml.contains(
+                "# not mapped: models[0].mystery (no verified Basalt engine argv flag)\n"
+            ),
+            "unknown model key must be reported with its reason: {yaml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_engine_args_map_verified_forms_and_refuse_forbidden_or_malformed_flags() {
+        let dir = crate::testutil::temp_dir("import-basalt-args");
+        let config = write_fixture(
+            &dir,
+            "forms.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt",
+                "max-context":262144,"kv":"int8"}],
+                "engine":{"prefill-cpu-share":0.6,"resident-experts":true,
+                "peer-reserve-mib":16,"control-vector-layer-range":["1","3"],
+                "mmap-experts":true,"expert-cache":"auto","yarn-ext-factor":-1.0}}"#,
+        );
+        let yaml = basalt_yaml(&config).expect("verified engine args");
+        let expected = "basalt_engine_args: --control-vector-layer-range, 1, 3, --expert-cache, auto, --kv, int8, --max-context, 262144, --mmap-experts, --peer-reserve-mib, 16, --prefill-cpu-share, 0.6, --resident-experts, --yarn-ext-factor=-1.0\n";
+        assert!(yaml.contains(expected), "engine argv mapping wrong: {yaml}");
+        basalt_validated_row(&dir, &yaml).expect("engine args validate");
+
+        let false_switch = write_fixture(
+            &dir,
+            "false.json",
+            r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"resident-experts":false}}"#,
+        );
+        let yaml = basalt_yaml(&false_switch).expect("false switch is a no-op");
+        assert!(
+            yaml.lines()
+                .all(|line| !line.starts_with("basalt_engine_args:")),
+            "false switch must emit no engine arg: {yaml}"
+        );
+        assert!(
+            yaml.contains("engine.resident-experts (false switch emits no engine argument)"),
+            "false switch must be reported honestly: {yaml}"
+        );
+        let unknown = write_fixture(
+            &dir,
+            "unknown.json",
+            r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"mystery":"x"}}"#,
+        );
+        let yaml = basalt_yaml(&unknown).expect("unknown engine key reports");
+        assert!(
+            yaml.contains("engine.mystery (no verified Basalt engine argv flag)"),
+            "unknown engine key must be reported with its reason: {yaml}"
+        );
+
+        let bad_values = [
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","max-context":"8k"}]}"#,
+                "max-context",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","max-context":true}]}"#,
+                "max-context",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","kv":["int8"]}]}"#,
+                "kv",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","conversation-cache-mib":-1}]}"#,
+                "conversation-cache-mib",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"prefill-cpu-share":"hot"}}"#,
+                "prefill-cpu-share",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"peer-reserve-mib":[1,2]}}"#,
+                "peer-reserve-mib",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"control-vector-layer-range":[1]}}"#,
+                "control-vector-layer-range",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"drafter":"bogus"}}"#,
+                "drafter",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"expert-cache":"has space"}}"#,
+                "expert-cache",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"expert-cache":"--verbose"}}"#,
+                "expert-cache",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","parallel":0}]}"#,
+                "basalt_parallel",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","parallel":9}]}"#,
+                "basalt_parallel",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","parallel":"two"}]}"#,
+                "basalt_parallel",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","parallel":true}]}"#,
+                "basalt_parallel",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","parallel":2,"max-running":3}]}"#,
+                "slot keys",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","vision":"bogus"}]}"#,
+                "basalt_vision",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","vision":true}]}"#,
+                "basalt_vision",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt","vision":-1}]}"#,
+                "basalt_vision",
+            ),
+        ];
+        for (index, (body, needle)) in bad_values.iter().enumerate() {
+            let config = write_fixture(&dir, &format!("bad-value-{index}.json"), body);
+            let error = basalt_yaml(&config).expect_err("bad engine value must refuse");
+            assert!(error.contains(needle), "bad value refused blind: {error}");
+        }
+        for (body, flag, owner) in [
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"grammar":"on"}}"#,
+                "--grammar",
+                "grammar enforcement is a request-time decision, not launch argv",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"debug":true}}"#,
+                "--debug",
+                "log discipline is harness-owned",
+            ),
+            (
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"api-key":"sk-secret"}}"#,
+                "--api-key",
+                "request authentication is harness-owned",
+            ),
+        ] {
+            let config = write_fixture(&dir, "forbidden.json", body);
+            let error = basalt_yaml(&config).expect_err("forbidden engine arg must refuse");
+            assert!(
+                error.contains(flag) && error.contains(owner),
+                "forbidden flag must carry the policy owner sentence: {error}"
+            );
+            assert!(!error.contains("sk-secret"), "secret value leaked: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_server_only_options_refuse_and_server_options_never_map_as_engine_doors() {
+        let dir = crate::testutil::temp_dir("import-basalt-server-options");
+        let row_body = "name: m\nengine: basalt\nserve_model: m\nbasalt_python: p\n";
+        let row = write_fixture(&dir, "row.yaml", row_body);
+        let mut overlap: Vec<&str> = BASALT_ARG_DOORS
+            .iter()
+            .map(|door| door.name)
+            .filter(|name| basalt_server_option(name).is_some())
+            .collect();
+        overlap.sort_unstable();
+        assert_eq!(
+            overlap,
+            [
+                "gpu",
+                "gpu-mode",
+                "gpu-share",
+                "grammar",
+                "kv-pool",
+                "max-running",
+                "model",
+                "more-samplers",
+                "seed",
+                "temperature",
+                "top-k",
+                "top-p",
+                "vision",
+            ],
+            "server-option names must be audited against every engine door"
+        );
+        for (tag, body, qualified) in [
+            (
+                "engine-more-samplers",
+                r#"{"version":2,"engine":{"more-samplers":"on"},"models":[{"model":"m.basalt"}]}"#,
+                "engine.more-samplers",
+            ),
+            (
+                "model-more-samplers",
+                r#"{"version":2,"models":[{"model":"m.basalt","more-samplers":"on"}]}"#,
+                "models[0].more-samplers",
+            ),
+        ] {
+            let config = write_fixture(&dir, &format!("{tag}.json"), body);
+            let error = basalt_yaml(&config).expect_err("server-only option must refuse");
+            assert!(
+                error.contains(qualified)
+                    && error.contains("more-samplers")
+                    && error.contains("server option"),
+                "{tag}: server-only option refused blind: {error}"
+            );
+            assert!(
+                apply_basalt_row(&config, &row).is_err(),
+                "{tag}: apply must refuse"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("read back"),
+                row_body,
+                "{tag}: refusal wrote to the row"
+            );
+        }
+        let server = write_fixture(
+            &dir,
+            "server.json",
+            r#"{"version":2,"server":{"more-samplers":"on"},"models":[{"model":"m.basalt"}]}"#,
+        );
+        let yaml = basalt_yaml(&server).expect("server option reports");
+        assert!(
+            yaml.contains("server.more-samplers (server option has no row door)"),
+            "server.more-samplers must be reported honestly: {yaml}"
+        );
+        assert!(
+            !yaml.contains("--more-samplers")
+                && yaml
+                    .lines()
+                    .all(|line| !line.starts_with("basalt_engine_args:")),
+            "server-only option must not emit an engine door: {yaml}"
+        );
+        let entry_options = write_fixture(
+            &dir,
+            "entry-options.json",
+            r#"{"version":2,
+                "engine":{"kv-pool":"on","gpu-mode":"peer","gpu-share":"0,1"},
+                "models":[{"model":"m.basalt","kv-pool":"on",
+                    "gpu-mode":"peer","gpu-share":"0,1"}]}"#,
+        );
+        let yaml = basalt_yaml(&entry_options).expect("entry server options report");
+        for name in [
+            "engine.kv-pool",
+            "engine.gpu-mode",
+            "engine.gpu-share",
+            "models[0].kv-pool",
+            "models[0].gpu-mode",
+            "models[0].gpu-share",
+        ] {
+            assert!(
+                yaml.contains(&format!("{name} (server option has no row door)")),
+                "server option `{name}` must be reported unmapped: {yaml}"
+            );
+        }
+        assert!(
+            !yaml.contains("--kv-pool")
+                && !yaml.contains("--gpu-mode")
+                && !yaml.contains("--gpu-share")
+                && yaml
+                    .lines()
+                    .all(|line| !line.starts_with("basalt_engine_args:")),
+            "entry server options must not map as engine doors: {yaml}"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "server option refusals leave no residues"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_normalized_alias_keys_emit_serve_model_and_duplicate_spellings_refuse() {
+        let dir = crate::testutil::temp_dir("import-basalt-alias");
+        for (tag, body, alias) in [
+            (
+                "title",
+                r#"{"version":2,"models":[{"model":"D:/Models/m.basalt","Alias":"foo"}]}"#,
+                "foo",
+            ),
+            (
+                "dash",
+                r#"{"version":2,"models":[{"model":"D:/Models/m.basalt","--alias":"bar"}]}"#,
+                "bar",
+            ),
+        ] {
+            let config = write_fixture(&dir, &format!("{tag}.json"), body);
+            let yaml = basalt_yaml(&config).expect("normalized alias maps");
+            assert!(
+                yaml.contains(&format!("serve_model: {alias}\n")),
+                "{tag}: normalized alias must emit serve_model: {yaml}"
+            );
+            assert!(
+                !yaml.contains("# not mapped:"),
+                "{tag}: normalized alias must not also be reported unmapped: {yaml}"
+            );
+        }
+        let model_only = write_fixture(
+            &dir,
+            "normalized-model.json",
+            r#"{"version":2,"models":[{"Model":"D:/Models/m.basalt"}]}"#,
+        );
+        let error = basalt_yaml(&model_only).expect_err("model key is exact");
+        assert!(
+            error.contains("model") && error.contains("non-empty string"),
+            "normalized model key alone must refuse: {error}"
+        );
+        let duplicate_model = write_fixture(
+            &dir,
+            "duplicate-model.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/a.basalt","Model":"D:/Models/b.basalt"}]}"#,
+        );
+        let error = basalt_yaml(&duplicate_model).expect_err("duplicate model refuses");
+        assert!(
+            error.contains("model") && error.contains("spelled twice"),
+            "duplicate normalized model spelling must refuse by name: {error}"
+        );
+        let row_body = "name: m\nengine: basalt\nserve_model: m\nbasalt_python: p\n";
+        let row = write_fixture(&dir, "row.yaml", row_body);
+        for (tag, body, second_spelling) in [
+            (
+                "duplicate-title",
+                r#"{"version":2,"models":[{"model":"m.basalt","alias":"a","Alias":"b"}]}"#,
+                "Alias",
+            ),
+            (
+                "duplicate-dash",
+                r#"{"version":2,"models":[{"model":"m.basalt","alias":"a","--alias":"b"}]}"#,
+                "--alias",
+            ),
+        ] {
+            let config = write_fixture(&dir, &format!("{tag}.json"), body);
+            let error = basalt_yaml(&config).expect_err("duplicate normalized alias refuses");
+            assert!(
+                error.contains("alias")
+                    && error.contains("spelled twice")
+                    && error.contains(second_spelling),
+                "{tag}: duplicate alias refused blind: {error}"
+            );
+            assert!(
+                apply_basalt_row(&config, &row).is_err(),
+                "{tag}: apply must refuse"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("read back"),
+                row_body,
+                "{tag}: refusal wrote to the row"
+            );
+        }
+        let blank_alias = write_fixture(
+            &dir,
+            "blank-alias.json",
+            r#"{"version":2,"models":[{"model":"m.basalt","--alias":" "}]}"#,
+        );
+        let error = basalt_yaml(&blank_alias).expect_err("blank alias refuses");
+        assert!(
+            error.contains("--alias") && error.contains("non-empty string"),
+            "normalized alias value validation must name the spelling: {error}"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "alias refusals leave no residues"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_header_copy_forward_and_model_guidance_matches_the_mapper() {
+        let dir = crate::testutil::temp_dir("import-basalt-header");
+        let config = write_fixture(
+            &dir,
+            "config.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt","alias":"a"}]}"#,
+        );
+        let yaml = basalt_yaml(&config).expect("header renders");
+        assert!(
+            yaml.contains(
+                "and `name` from\n# the row you are replacing; `model` is emitted from the config's\n# `models[0].model` and replaced by `--apply`."
+            ),
+            "header must copy name only and state model comes from models[0].model: {yaml}"
+        );
+        assert!(
+            !yaml.contains("`name`/`model`"),
+            "header must not tell the operator to copy model: {yaml}"
+        );
+        assert!(
+            yaml.contains("`model` names the .basalt weights\n# file."),
+            "header must still describe model: {yaml}"
+        );
+        assert!(yaml.contains("model: D:/Models/m.basalt\n"), "{yaml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_reader_strips_bom_and_comments_outside_quoted_strings() {
+        let dir = crate::testutil::temp_dir("import-basalt-reader");
+        let body = "\u{feff}{\n  // leading comment\n  \"version\": 2,\n  \"models\": [{\n    // model comment\n    \"model\": \"D://Models/new.basalt\",\n    \"alias\": \"alias//name\",\n    \"max-context\": 4096\n  }]\n}\n// trailing comment\n";
+        let config = write_fixture(&dir, "config.json", body);
+        let yaml = basalt_yaml(&config).expect("bom, comments, and quoted // read");
+        assert!(
+            yaml.contains("model: D://Models/new.basalt\n"),
+            "quoted model path must stay verbatim: {yaml}"
+        );
+        assert!(
+            yaml.contains("serve_model: alias//name\n"),
+            "quoted alias string must stay verbatim: {yaml}"
+        );
+        assert!(
+            yaml.contains("basalt_engine_args: --max-context, 4096\n"),
+            "after comments the engine door must parse: {yaml}"
+        );
+        assert!(
+            !yaml.contains("leading comment")
+                && !yaml.contains("model comment")
+                && !yaml.contains("trailing comment"),
+            "comments outside strings must be ignored: {yaml}"
+        );
+        let stripped =
+            basalt_strip_comments("{\"model\": \"a//b\", \"alias\": \"c\\\"//d\"} // tail")
+                .expect("quote branch strips only outside strings");
+        assert!(
+            stripped.contains("\"a//b\""),
+            "quoted model string was altered: {stripped}"
+        );
+        assert!(
+            stripped.contains("\"c\\\"//d\""),
+            "escaped quote before // in a string was altered: {stripped}"
+        );
+        assert!(
+            !stripped.contains("tail"),
+            "outside comment was not blanked: {stripped}"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&stripped).expect("comment-blanked JSON parses");
+        assert_eq!(parsed["model"], "a//b");
+        assert_eq!(parsed["alias"], "c\"//d");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_drops_harness_keys_without_leaking_their_values() {
+        let dir = crate::testutil::temp_dir("import-basalt-drop");
+        let config = write_fixture(
+            &dir,
+            "config.json",
+            r#"{"version":2,
+                "server":{"host":"198.51.100.7","port":65535,"api-key":"sk-server-secret"},
+                "engine":{"gpu":"999","idle-unload":4321},
+                "models":[{"model":"D:/Models/m.basalt","alias":"m","gpu":777,
+                    "idle-unload":4321,"fit-max-tokens":true,"api-key":"sk-model-secret"}]}"#,
+        );
+        let yaml = basalt_yaml(&config).expect("harness keys drop");
+        let row = write_fixture(&dir, "row.yaml", "name: m\nengine: basalt\n");
+        let outcome = apply_basalt_row(&config, &row).expect("apply drops");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        for needle in [
+            "198.51.100.7",
+            "65535",
+            "sk-server-secret",
+            "999",
+            "4321",
+            "777",
+            "sk-model-secret",
+        ] {
+            assert!(
+                !yaml.contains(needle),
+                "dropped value leaked to yaml: {needle}"
+            );
+            assert!(
+                !text.contains(needle),
+                "dropped value leaked to row: {needle}"
+            );
+            assert!(
+                !outcome.to_string().contains(needle),
+                "dropped value leaked to summary: {needle}"
+            );
+        }
+        for name in [
+            "server.host",
+            "server.port",
+            "server.api-key",
+            "models[0].gpu",
+            "models[0].idle-unload",
+            "models[0].fit-max-tokens",
+            "models[0].api-key",
+            "engine.gpu",
+            "engine.idle-unload",
+        ] {
+            assert!(
+                yaml.contains(name),
+                "dropped `{name}` must be named: {yaml}"
+            );
+        }
+        assert!(
+            !text.contains("gpu:") && !text.contains("idle-unload:"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_apply_preserves_row_only_and_scheduling_bytes_and_deletes_stale_basalt_keys() {
+        let dir = crate::testutil::temp_dir("import-basalt-apply");
+        let config = write_fixture(&dir, "config.json", BASALT_CONFIG);
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# operator header\nname: basalt-test\nengine: basalt # rendered\n\
+             category: WORK\nvram_gb: 67.0\ncost: greedy\nload_timeout: 1200\n\
+             launch_only_with_at_least_vram_free: 60\nmin_turn: 30\n\
+             model: D:/Models/old.basalt\nserve_model: old-alias\n\
+             basalt_python: C:/Basalt/.venv/python.exe # preserve verbatim\n\
+             basalt_cwd: C:/Basalt # preserve verbatim\n\
+             basalt_exe: C:/Basalt/bin/basalt.exe # preserve verbatim\n\
+             basalt_parallel: 1\nbasalt_vision: off\n\
+             basalt_sampling: {\"temperature\":1.0}\n\
+             basalt_engine_args: --old\n\
+             basalt_retired: 7\nbasalt_config: C:/old/config.json\n\
+             unrelated_note: keep me # inline\n",
+        );
+        let outcome = apply_basalt_row(&config, &row).expect("basalt applies");
+        assert!(
+            !outcome.unchanged && !outcome.serve_model_absent,
+            "{outcome:?}"
+        );
+        assert_eq!(outcome.changed, 6, "six emitted lines moved: {outcome:?}");
+        assert_eq!(
+            outcome.removed, 2,
+            "stale basalt_config and basalt_retired deleted: {outcome:?}"
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "merged row must scan clean: {problems:?}"
+        );
+        assert_eq!(map.get("engine").map(String::as_str), Some("basalt"));
+        assert_eq!(map.get("category").map(String::as_str), Some("WORK"));
+        assert_eq!(map.get("vram_gb").map(String::as_str), Some("67.0"));
+        assert_eq!(map.get("cost").map(String::as_str), Some("greedy"));
+        assert_eq!(map.get("load_timeout").map(String::as_str), Some("1200"));
+        assert_eq!(
+            map.get("launch_only_with_at_least_vram_free")
+                .map(String::as_str),
+            Some("60")
+        );
+        assert_eq!(map.get("min_turn").map(String::as_str), Some("30"));
+        assert_eq!(
+            map.get("model").map(String::as_str),
+            Some("D:/Models/new.basalt")
+        );
+        assert_eq!(
+            map.get("serve_model").map(String::as_str),
+            Some("new-alias")
+        );
+        assert_eq!(map.get("basalt_parallel").map(String::as_str), Some("4"));
+        assert_eq!(
+            map.get("basalt_vision").map(String::as_str),
+            Some("dynamic")
+        );
+        assert_eq!(
+            map.get("basalt_sampling").map(String::as_str),
+            Some("{\"answer-room\":\"auto\",\"temperature\":0.7,\"top-p\":0.9}")
+        );
+        assert!(map.contains_key("basalt_engine_args"));
+        assert!(!map.contains_key("basalt_retired") && !map.contains_key("basalt_config"));
+        for preserved in [
+            "basalt_python: C:/Basalt/.venv/python.exe # preserve verbatim\n",
+            "basalt_cwd: C:/Basalt # preserve verbatim\n",
+            "basalt_exe: C:/Basalt/bin/basalt.exe # preserve verbatim\n",
+            "unrelated_note: keep me # inline\n",
+            "# operator header\n",
+            "engine: basalt # rendered\n",
+        ] {
+            assert!(
+                text.contains(preserved),
+                "row bytes changed for `{preserved}`: {text}"
+            );
+        }
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "clean apply leaves no temp and no incident copy"
+        );
+        let again = apply_basalt_row(&config, &row).expect("fixed point");
+        assert!(
+            again.unchanged,
+            "second apply must be a fixed point: {again:?}"
+        );
+        assert_eq!(again.changed, 0);
+        assert_eq!(again.removed, 0);
+        assert_eq!(std::fs::read_to_string(&row).expect("read back"), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_apply_keeps_serve_model_when_alias_is_absent_and_preserves_row_only_paths() {
+        let dir = crate::testutil::temp_dir("import-basalt-apply-no-alias");
+        let config = write_fixture(
+            &dir,
+            "config.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/new.basalt"}]}"#,
+        );
+        let body = "name: m\nengine: basalt\nmodel: D:/Models/old.basalt\n\
+                    serve_model: row-own # keep\n\
+                    basalt_python: C:/p/python.exe # keep verbatim\n\
+                    basalt_cwd: C:/Basalt # keep verbatim\n\
+                    basalt_exe: C:/Basalt/bin/basalt.exe # keep verbatim\n\
+                    basalt_parallel: 3\nbasalt_config: C:/old.json\n\
+                    basalt_stale: 1\n";
+        let row = write_fixture(&dir, "row.yaml", body);
+        let outcome = apply_basalt_row(&config, &row).expect("applies");
+        assert!(outcome.serve_model_absent, "{outcome:?}");
+        assert!(
+            outcome
+                .to_string()
+                .contains("profile declared no alias; serve_model was not replaced"),
+            "the summary must name the alias rule: {outcome}"
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.contains("serve_model: row-own # keep\n"));
+        assert!(text.contains("basalt_python: C:/p/python.exe # keep verbatim\n"));
+        assert!(text.contains("basalt_cwd: C:/Basalt # keep verbatim\n"));
+        assert!(text.contains("basalt_exe: C:/Basalt/bin/basalt.exe # keep verbatim\n"));
+        assert!(text.contains("model: D:/Models/new.basalt\n"));
+        assert!(!text.contains("basalt_parallel:") && !text.contains("basalt_config:"));
+        assert!(!text.contains("basalt_stale:"));
+        assert!(!text.contains("# not mapped: alias is absent"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_refusals_name_the_reason_and_write_nothing() {
+        let dir = crate::testutil::temp_dir("import-basalt-refuse");
+        let valid_source = write_fixture(
+            &dir,
+            "valid.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt"}]}"#,
+        );
+        let row_body = "name: m\nengine: basalt\nserve_model: m\nbasalt_python: p\n";
+        let row = write_fixture(&dir, "row.yaml", row_body);
+        let bad_sources = [
+            (
+                "v1",
+                r#"{"version":1,"server":{"host":"127.0.0.1","port":8080}}"#,
+                "Basalt requires v2 config",
+            ),
+            (
+                "v1-shape",
+                r#"{"server":{"host":"127.0.0.1"}}"#,
+                "Basalt requires v2 config",
+            ),
+            (
+                "v3",
+                r#"{"version":3,"models":[{"model":"m.basalt"}]}"#,
+                "this is a v3 config; this Basalt reads v2",
+            ),
+            (
+                "version-text",
+                r#"{"version":"2","models":[{"model":"m.basalt"}]}"#,
+                "`version` must be a whole number",
+            ),
+            (
+                "version-bool",
+                r#"{"version":true,"models":[{"model":"m.basalt"}]}"#,
+                "`version` must be a whole number",
+            ),
+            ("empty", "", "is not valid JSON"),
+            ("malformed", "{", "is not valid JSON"),
+            ("array", "[]", "is not a JSON object config"),
+            ("no-models", r#"{"version":2}"#, "Basalt requires v2 config"),
+            (
+                "empty-models",
+                r#"{"version":2,"models":[]}"#,
+                "`models` must be a list",
+            ),
+            (
+                "models-not-list",
+                r#"{"version":2,"models":{}}"#,
+                "`models` must be a list",
+            ),
+            (
+                "models-not-object",
+                r#"{"version":2,"models":[7]}"#,
+                "`models` must be a list",
+            ),
+            (
+                "model-missing",
+                r#"{"version":2,"models":[{"alias":"x"}]}"#,
+                "`model` must be a non-empty string",
+            ),
+            (
+                "model-blank",
+                r#"{"version":2,"models":[{"model":" "}]}"#,
+                "`model` must be a non-empty string",
+            ),
+            (
+                "model-number",
+                r#"{"version":2,"models":[{"model":7}]}"#,
+                "`model` must be a non-empty string",
+            ),
+            (
+                "alias-blank",
+                r#"{"version":2,"models":[{"model":"m.basalt","alias":" "}]}"#,
+                "alias must be a non-empty string",
+            ),
+            (
+                "alias-number",
+                r#"{"version":2,"models":[{"model":"m.basalt","alias":7}]}"#,
+                "alias must be a non-empty string",
+            ),
+            (
+                "server-not-object",
+                r#"{"version":2,"server":[],"models":[{"model":"m.basalt"}]}"#,
+                "`server` must be an object",
+            ),
+            (
+                "engine-not-object",
+                r#"{"version":2,"engine":[],"models":[{"model":"m.basalt"}]}"#,
+                "`engine` must be an object",
+            ),
+            (
+                "unexpected-top",
+                r#"{"version":2,"extra":1,"models":[{"model":"m.basalt"}]}"#,
+                "unexpected top-level key `extra`",
+            ),
+            (
+                "v-key",
+                r#"{"version":2,"v":1,"models":[{"model":"m.basalt"}]}"#,
+                "Basalt requires v2 config",
+            ),
+            (
+                "duplicate-sampling",
+                r#"{"version":2,"models":[{"model":"m.basalt","top-p":0.9,"top_p":0.5}]}"#,
+                "top-p",
+            ),
+            (
+                "foreign-sampling",
+                r#"{"version":2,"models":[{"model":"m.basalt","tfs":0.5}]}"#,
+                "tfs",
+            ),
+            (
+                "forbidden-engine",
+                r#"{"version":2,"models":[{"model":"m.basalt"}],"engine":{"grammar":"on"}}"#,
+                "grammar enforcement is a request-time decision",
+            ),
+        ];
+        for (tag, body, needle) in bad_sources {
+            let config = write_fixture(&dir, &format!("{tag}.json"), body);
+            let error = basalt_yaml(&config).expect_err("bad config must refuse");
+            assert!(error.contains(needle), "{tag}: refused blind: {error}");
+            assert!(
+                apply_basalt_row(&config, &row).is_err(),
+                "{tag}: apply must refuse too"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("read back"),
+                row_body,
+                "{tag}: refusal wrote to the row"
+            );
+        }
+        let missing = dir.join("missing.json");
+        let error = basalt_yaml(&missing).expect_err("missing config refuses");
+        assert!(
+            error.contains("cannot read") && error.contains("missing.json"),
+            "{error}"
+        );
+        let unreadable = dir.join("as-directory.json");
+        std::fs::create_dir(&unreadable).expect("directory config");
+        let error = basalt_yaml(&unreadable).expect_err("directory config refuses");
+        assert!(error.contains("cannot read"), "{error}");
+        assert!(apply_basalt_row(&unreadable, &row).is_err());
+        assert_eq!(std::fs::read_to_string(&row).expect("read back"), row_body);
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "refusals leave no residues"
+        );
+
+        // A wrong-target refusal and missing target leave the bytes unchanged.
+        for (tag, body, needle) in [
+            (
+                "other-engine",
+                "name: q\nengine: strata\n",
+                "not a basalt row: its engine is `strata`",
+            ),
+            (
+                "no-engine",
+                "name: q\ncategory: WORK\n",
+                "carries no `engine:` key",
+            ),
+            (
+                "dup",
+                "engine: basalt\nmodel: a\nmodel: b\n",
+                "duplicate key `model`",
+            ),
+            (
+                "junk",
+                "engine: basalt\nnot a row line\n",
+                "not a `key: value`",
+            ),
+            ("empty", "# comment only\n", "holds no keys"),
+        ] {
+            let target = write_fixture(&dir, &format!("{tag}.yaml"), body);
+            let error = apply_basalt_row(&valid_source, &target).expect_err("target refuses");
+            assert!(error.contains(needle), "{tag}: {error}");
+            assert_eq!(std::fs::read_to_string(&target).expect("read back"), body);
+        }
+        let gone = dir.join("gone.yaml");
+        let error = apply_basalt_row(&valid_source, &gone).expect_err("missing target refuses");
+        assert!(error.contains("does not exist"), "{error}");
+        let wedged = dir.join("wedged.yaml");
+        std::fs::create_dir(&wedged).expect("directory target");
+        let error =
+            apply_basalt_row(&valid_source, &wedged).expect_err("unreadable target refuses");
+        assert!(error.contains("cannot read target row"), "{error}");
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "refusals leave no residues"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basalt_failed_publish_restores_original_bytes_and_cleans_the_temp() {
+        let dir = crate::testutil::temp_dir("import-basalt-fail");
+        let config = write_fixture(
+            &dir,
+            "config.json",
+            r#"{"version":2,"models":[{"model":"D:/Models/m.basalt","alias":"changed"}]}"#,
+        );
+        let body = "# header\nengine: basalt\nmodel: D:/Models/m.basalt\n";
+        let row = write_fixture(&dir, "row.yaml", body);
+        writeback::arm_post_write_corrupt(&row, false);
+        let error =
+            apply_basalt_row(&config, &row).expect_err("the armed seam must fail the publish");
+        assert!(error.contains("post-write validation failed"), "{error}");
+        assert!(error.contains("row.yaml"), "{error}");
+        assert_eq!(std::fs::read_to_string(&row).expect("read back"), body);
+        let temps: Vec<String> = dir_entries(&dir)
+            .into_iter()
+            .filter(|name| name.ends_with(".sh.tmp"))
+            .collect();
+        assert!(temps.is_empty(), "no temp survives the failure: {temps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn basalt_manifest_typed(section: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut typed = BTreeMap::new();
+        for line in section.lines() {
+            if !line.starts_with('|') {
+                continue;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() < 4 || !cells[2].eq_ignore_ascii_case("typed") {
+                continue;
+            }
+            let key_cell = cells[1];
+            if key_cell.is_empty() || key_cell == "Key/flag" || key_cell.starts_with('-') {
+                continue;
+            }
+            let key_cell_text = key_cell.trim_matches('`');
+            let row_token = cells[3]
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .find(|token| token.ends_with(':'))
+                .ok_or_else(|| format!("typed manifest row `{key_cell}` has no row key"))?;
+            let row_key = row_token.trim_end_matches(':');
+            if key_cell_text == "sampling defaults and generation budgets" {
+                typed.insert("sampling".to_string(), row_key.to_string());
+                continue;
+            }
+            let keys: Vec<String> = key_cell
+                .split(',')
+                .map(|key| key.trim().trim_matches('`').to_string())
+                .collect();
+            if let Some(prefix) = row_key.strip_suffix('*') {
+                for key in keys {
+                    let row = if key == "max-running" {
+                        "basalt_parallel".to_string()
+                    } else {
+                        format!("{prefix}{key}")
+                    };
+                    typed.insert(key, row);
+                }
+            } else if let [key] = keys.as_slice() {
+                typed.insert(key.clone(), row_key.to_string());
+            } else {
+                return Err(format!(
+                    "typed manifest row `{key_cell}` names one row key for {} profile keys",
+                    keys.len()
+                ));
+            }
+        }
+        Ok(typed)
+    }
+
+    fn basalt_manifest_engine_args(section: &str) -> bool {
+        section.lines().any(|line| {
+            if !line.starts_with('|') {
+                return false;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            cells.len() >= 4
+                && cells[2].eq_ignore_ascii_case("passthrough")
+                && cells[3]
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .any(|token| token.trim() == "basalt_engine_args:")
+        })
+    }
+
+    fn basalt_mapper_drift(
+        entries: &[KnobMap],
+        manifest: &str,
+        policy_knobs: &[&str],
+        preserve_keys: &[&str],
+        stale_prefix: Option<&str>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let section = manifest_section(manifest, "basalt");
+        let typed = match basalt_manifest_typed(&section) {
+            Ok(typed) => typed,
+            Err(error) => return vec![error],
+        };
+        let engine_args_declared = basalt_manifest_engine_args(&section);
+        let manifest_expected = [
+            ("python", "basalt_python"),
+            ("cwd", "basalt_cwd"),
+            ("exe", "basalt_exe"),
+            ("max-running", "basalt_parallel"),
+            ("vision", "basalt_vision"),
+            ("sampling", "basalt_sampling"),
+        ];
+        for (key, row) in manifest_expected {
+            match typed.get(key) {
+                Some(actual) if actual == row => {}
+                Some(actual) => errors.push(format!(
+                    "manifest typed `{key}` maps to `{actual}`, expected `{row}`"
+                )),
+                None => errors.push(format!("manifest does not declare typed `{key}`")),
+            }
+        }
+        for entry in entries {
+            match entry.profile_key {
+                "engine" | "max-context" | "kv" => {
+                    if entry.row_key != "basalt_engine_args" {
+                        errors.push(format!(
+                            "mapper maps engine arg `{}` to `{}`, not `basalt_engine_args`",
+                            entry.profile_key, entry.row_key
+                        ));
+                    }
+                    if !engine_args_declared {
+                        errors.push(
+                            "manifest does not declare passthrough `basalt_engine_args:`"
+                                .to_string(),
+                        );
+                    }
+                }
+                "model" | "alias" => {
+                    let expected = if entry.profile_key == "model" {
+                        "model"
+                    } else {
+                        "serve_model"
+                    };
+                    if entry.row_key != expected {
+                        errors.push(format!(
+                            "identity mapping `{}` targets `{}`, not `{expected}`",
+                            entry.profile_key, entry.row_key
+                        ));
+                    }
+                }
+                "parallel" | "max-running" => {
+                    if entry.row_key != "basalt_parallel" {
+                        errors.push(format!(
+                            "slot mapping `{}` targets `{}`, not `basalt_parallel`",
+                            entry.profile_key, entry.row_key
+                        ));
+                    }
+                }
+                "vision" => {
+                    if entry.row_key != "basalt_vision" {
+                        errors.push(format!(
+                            "vision mapping targets `{}`, not `basalt_vision`",
+                            entry.row_key
+                        ));
+                    }
+                }
+                key if BASALT_SAMPLING_KEYS.contains(&key) => {
+                    if entry.row_key != "basalt_sampling" {
+                        errors.push(format!(
+                            "sampling mapping `{key}` targets `{}`, not `basalt_sampling`",
+                            entry.row_key
+                        ));
+                    }
+                }
+                other => errors.push(format!("unexpected Basalt mapper profile key `{other}`")),
+            }
+            if entry.row_key.starts_with("basalt_") && !policy_knobs.contains(&entry.row_key) {
+                errors.push(format!(
+                    "mapper target `{}` is not in the basalt policy knob table",
+                    entry.row_key
+                ));
+            }
+        }
+        for entry in entries {
+            if BASALT_SAMPLING_KEYS.contains(&entry.profile_key) && !typed.contains_key("sampling")
+            {
+                errors.push(format!(
+                    "manifest sampling typed row is absent for `{}`",
+                    entry.profile_key
+                ));
+            }
+        }
+        for (profile_key, target) in &typed {
+            match profile_key.as_str() {
+                "sampling" => {
+                    if !entries.iter().any(|entry| {
+                        BASALT_SAMPLING_KEYS.contains(&entry.profile_key)
+                            && entry.row_key == target.as_str()
+                    }) {
+                        errors.push(format!(
+                            "manifest sampling target `{target}` has no matching mapper entry"
+                        ));
+                    }
+                }
+                "python" | "cwd" | "exe" => {
+                    if !preserve_keys.contains(&target.as_str()) {
+                        errors.push(format!(
+                            "manifest typed `{profile_key}` -> `{target}` is not preserved"
+                        ));
+                    }
+                }
+                key => {
+                    if !entries.iter().any(|entry| {
+                        (entry.profile_key == key
+                            || (key == "max-running" && entry.profile_key == "parallel"))
+                            && entry.row_key == target.as_str()
+                    }) {
+                        errors.push(format!(
+                            "manifest typed `{profile_key}` -> `{target}` has no matching mapper entry"
+                        ));
+                    }
+                }
+            }
+        }
+        for &knob in policy_knobs {
+            let mapped = entries.iter().any(|entry| entry.row_key == knob);
+            let preserved = preserve_keys.contains(&knob);
+            if !mapped && !preserved {
+                errors.push(format!(
+                    "policy knob `{knob}` has no mapper target or preserve key"
+                ));
+            }
+        }
+        for &key in &[
+            "basalt_python",
+            "basalt_cwd",
+            "basalt_exe",
+            "model",
+            "serve_model",
+        ] {
+            if !preserve_keys.contains(&key) {
+                errors.push(format!("preserve list misses required row key `{key}`"));
+            }
+        }
+        if preserve_keys.contains(&"basalt_parallel")
+            || preserve_keys.contains(&"basalt_vision")
+            || preserve_keys.contains(&"basalt_engine_args")
+            || preserve_keys.contains(&"basalt_sampling")
+        {
+            errors.push("a mapped basalt_* target overlaps the preserve list".to_string());
+        }
+        for &key in preserve_keys {
+            if key.starts_with("basalt_") && entries.iter().any(|e| e.row_key == key) {
+                errors.push(format!("preserve key `{key}` has a mapper target"));
+            }
+        }
+        if stale_prefix != Some("basalt_") {
+            errors.push(format!(
+                "stale prefix must be `basalt_`, got {stale_prefix:?}"
+            ));
+        }
+        errors
+    }
+
+    fn basalt_door_drift(doors: &[BasaltArgDoor]) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut seen = BTreeSet::new();
+        for door in doors {
+            if door.name.is_empty()
+                || door.name.starts_with('-')
+                || door.name.contains('_')
+                || door.name.chars().any(char::is_whitespace)
+            {
+                errors.push(format!(
+                    "door `{}` is not a normalized long option name",
+                    door.name
+                ));
+            }
+            if !seen.insert(door.name) {
+                errors.push(format!("door `{}` is declared twice", door.name));
+            }
+        }
+        let required = [
+            ("max-context", BasaltArgForm::Value, BasaltArgKind::Int64),
+            ("kv", BasaltArgForm::Value, BasaltArgKind::String),
+            ("expert-cache", BasaltArgForm::Value, BasaltArgKind::Custom),
+            ("prefill", BasaltArgForm::Value, BasaltArgKind::Custom),
+            (
+                "prefill-cpu-share",
+                BasaltArgForm::Value,
+                BasaltArgKind::F64,
+            ),
+            (
+                "resident-experts",
+                BasaltArgForm::Switch,
+                BasaltArgKind::Custom,
+            ),
+            (
+                "vram-reserve-mib",
+                BasaltArgForm::Value,
+                BasaltArgKind::Int32,
+            ),
+            (
+                "conversation-cache-mib",
+                BasaltArgForm::Value,
+                BasaltArgKind::CountMib,
+            ),
+            (
+                "conversation-cache-disk-mib",
+                BasaltArgForm::Value,
+                BasaltArgKind::CountMib,
+            ),
+            (
+                "control-vector-layer-range",
+                BasaltArgForm::Two,
+                BasaltArgKind::Custom,
+            ),
+            (
+                "peer-reserve-mib",
+                BasaltArgForm::List,
+                BasaltArgKind::Custom,
+            ),
+        ];
+        for (name, form, kind) in required {
+            match doors.iter().find(|door| door.name == name) {
+                Some(door) if door.form == form && door.kind == kind => {}
+                Some(door) => errors.push(format!(
+                    "door `{name}` has form/kind {:?}/{:?}, expected {form:?}/{kind:?}",
+                    door.form, door.kind
+                )),
+                None => errors.push(format!("verified door `{name}` is missing")),
+            }
+        }
+        errors
+    }
+
+    fn basalt_manifest_engine_args_row_passthrough(section: &str) -> bool {
+        section.lines().any(|line| {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            cells.len() >= 4
+                && cells[2].eq_ignore_ascii_case("passthrough")
+                && cells[3].contains("basalt_engine_args:")
+        })
+    }
+
+    fn basalt_sampling_validate(dir: &Path, keys: &[&str]) -> Result<(), String> {
+        let mut map = serde_json::Map::new();
+        for key in keys {
+            let value = if *key == "answer-room" {
+                serde_json::json!("auto")
+            } else if matches!(*key, "top-k" | "penalty-last-n" | "seed") {
+                serde_json::json!(7)
+            } else if matches!(*key, "reasoning-budget-tokens" | "thinking-loop-tokens") {
+                serde_json::json!(64)
+            } else {
+                serde_json::json!(0.5)
+            };
+            map.insert((*key).to_string(), value);
+        }
+        let text = serde_json::to_string(&serde_json::Value::Object(map)).expect("json");
+        let yaml = format!(
+            "engine: basalt\nmodel: {}\nserve_model: m\nbasalt_python: {}\n\
+             basalt_cwd: {}\nbasalt_exe: {}\nvram_gb: 10.0\ncost: fixed\n\
+             basalt_sampling: {text}\n",
+            dir.join("m.basalt").display(),
+            dir.join("python.exe").display(),
+            dir.display(),
+            dir.join("basalt-engine.exe").display()
+        );
+        basalt_validated_row(dir, &yaml)
+    }
+
+    #[test]
+    fn the_basalt_parity_tables_match_the_policy_manifest_and_engine_tables() {
+        let dir = crate::testutil::temp_dir("import-basalt-parity");
+        std::fs::write(dir.join("m.basalt"), b"w").expect("weights");
+        std::fs::write(dir.join("python.exe"), b"p").expect("python");
+        std::fs::write(dir.join("basalt-engine.exe"), b"e").expect("engine");
+        let policy = crate::engine::policy::engine_policy("basalt").expect("basalt policy row");
+        assert_eq!(BASALT_LANE.engine, "basalt");
+        assert_eq!(BASALT_LANE.stale_prefix, Some("basalt_"));
+        assert_eq!(
+            BASALT_LANE.harness_owned,
+            &["host", "port", "gpu", "idle-unload", "fit-max-tokens"]
+        );
+        assert_eq!(
+            BASALT_LANE.preserve_keys,
+            &[
+                "basalt_python",
+                "basalt_cwd",
+                "basalt_exe",
+                "model",
+                "serve_model"
+            ]
+        );
+        assert_eq!(BASALT_LANE.replace_keys, &[] as &[&str]);
+        assert_eq!(
+            policy.extra_words.map(|contract| contract.yaml_key),
+            Some("basalt_engine_args"),
+        );
+        let errors = basalt_mapper_drift(
+            BASALT_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            BASALT_LANE.preserve_keys,
+            BASALT_LANE.stale_prefix,
+        );
+        assert!(errors.is_empty(), "basalt mapper drift: {errors:#?}");
+        let section = manifest_section(ENGINE_KNOBS_MANIFEST, "basalt");
+        assert!(basalt_manifest_engine_args_row_passthrough(&section));
+        let door_errors = basalt_door_drift(BASALT_ARG_DOORS);
+        assert!(
+            door_errors.is_empty(),
+            "basalt door drift: {door_errors:#?}"
+        );
+        assert_eq!(BASALT_ARG_DOORS.len(), 152, "v0.9.0 engine flags count");
+        const {
+            assert!(
+                crate::engine::basalt::MAX_RUNNING_MIN == 1
+                    && crate::engine::basalt::MAX_RUNNING_MAX == 8
+            );
+        }
+        basalt_sampling_validate(&dir, BASALT_SAMPLING_KEYS)
+            .expect("every modeled sampling key validates in the Basalt row door");
+        let mut foreign = BASALT_SAMPLING_KEYS.to_vec();
+        foreign.push("smuggled");
+        let error = basalt_sampling_validate(&dir, &foreign)
+            .expect_err("a foreign sampling key must fail the row door");
+        assert!(
+            error.contains("basalt_sampling") && error.contains("smuggled"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injected_basalt_mapper_manifest_policy_and_door_drift_fails_parity() {
+        let policy = crate::engine::policy::engine_policy("basalt").expect("basalt policy row");
+        let check = |entries: &[KnobMap],
+                     manifest: &str,
+                     knobs: &[&str],
+                     preserve: &[&str],
+                     prefix: Option<&str>| {
+            basalt_mapper_drift(entries, manifest, knobs, preserve, prefix)
+        };
+        let mut drifted = BASALT_LANE.mapped.to_vec();
+        for entry in &mut drifted {
+            if entry.profile_key == "parallel" {
+                entry.row_key = "basalt_parallel_drifted";
+            }
+        }
+        let errors = check(
+            &drifted,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            BASALT_LANE.preserve_keys,
+            BASALT_LANE.stale_prefix,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("basalt_parallel")),
+            "a drifted mapper target must fail parity: {errors:#?}"
+        );
+        let mut dropped_manifest = ENGINE_KNOBS_MANIFEST.to_string();
+        dropped_manifest = dropped_manifest.replace(
+            "| `python`, `cwd`, `exe`, `max-running`, `vision` | typed | `basalt_*:` row keys |",
+            "| `python`, `cwd`, `exe`, `max-running`, `vision`, `extra` | typed | `basalt_*:` row keys |",
+        );
+        let errors = check(
+            BASALT_LANE.mapped,
+            &dropped_manifest,
+            policy.knobs,
+            BASALT_LANE.preserve_keys,
+            BASALT_LANE.stale_prefix,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("extra")),
+            "manifest typed drift must fail parity: {errors:#?}"
+        );
+        let without_vision: Vec<&str> = policy
+            .knobs
+            .iter()
+            .copied()
+            .filter(|knob| *knob != "basalt_vision")
+            .collect();
+        let errors = check(
+            BASALT_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            &without_vision,
+            BASALT_LANE.preserve_keys,
+            BASALT_LANE.stale_prefix,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("basalt_vision")),
+            "a removed policy knob must fail parity: {errors:#?}"
+        );
+        let mut missing_preserve = BASALT_LANE.preserve_keys.to_vec();
+        missing_preserve.retain(|key| *key != "basalt_exe");
+        let errors = check(
+            BASALT_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &missing_preserve,
+            BASALT_LANE.stale_prefix,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("basalt_exe")),
+            "missing preserve key must fail parity: {errors:#?}"
+        );
+        let errors = check(
+            BASALT_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            BASALT_LANE.preserve_keys,
+            Some("wrong_"),
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("stale prefix")),
+            "wrong stale prefix must fail parity: {errors:#?}"
+        );
+        let mut doors = BASALT_ARG_DOORS.to_vec();
+        for door in &mut doors {
+            if door.name == "max-context" {
+                door.form = BasaltArgForm::Switch;
+            }
+        }
+        let errors = basalt_door_drift(&doors);
+        assert!(
+            errors.iter().any(|error| error.contains("max-context")),
+            "door form drift must fail parity: {errors:#?}"
+        );
+        doors.push(BasaltArgDoor {
+            name: "max-context",
+            form: BasaltArgForm::Value,
+            kind: BasaltArgKind::Int64,
+        });
+        let errors = basalt_door_drift(&doors);
+        assert!(
+            errors.iter().any(|error| error.contains("declared twice")),
+            "duplicate door drift must fail parity: {errors:#?}"
+        );
     }
 }
