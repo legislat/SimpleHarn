@@ -155,7 +155,8 @@ struct ImportVerb {
 }
 
 /// The CLI import verbs the binary answers. One row is one engine lane behind
-/// `run_cli`; at present the strata and xolotl lanes are implemented verbs.
+/// `run_cli`; at present the strata, xolotl, and llama lanes are implemented
+/// verbs.
 const IMPORT_VERBS: &[ImportVerb] = &[
     ImportVerb {
         name: "strata",
@@ -166,6 +167,11 @@ const IMPORT_VERBS: &[ImportVerb] = &[
         name: "xolotl",
         emit: simpleharn::import::xolotl_yaml,
         apply: simpleharn::import::apply_xolotl_row,
+    },
+    ImportVerb {
+        name: "llama",
+        emit: simpleharn::import::llama_yaml,
+        apply: simpleharn::import::apply_llama_row,
     },
 ];
 
@@ -184,7 +190,7 @@ fn run_cli(mut words: impl Iterator<Item = String>) -> Option<ExitCode> {
     let path = words.next().unwrap_or_default();
     let usage = || {
         tracing::error!(
-            "usage: simpleharn import <strata|xolotl> <profile.json> [--apply <row.yaml>] \
+            "usage: simpleharn import <strata|xolotl|llama> <profile|config> [--apply <row.yaml>] \
              (prints the row yaml and writes nothing, or merges the block into the row)"
         );
     };
@@ -244,10 +250,11 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     observability::init();
-    // `simpleharn import <strata|xolotl> <profile.json>`:
-    // the one-shot migration tool — read a manual engine profile, print the
-    // row yaml, delete nothing. It is a command, not a serve: no guard, no
-    // config, no listener, and the only sanctioned reader of a manual profile.
+    // `simpleharn import <strata|xolotl|llama> <profile|config>`:
+    // the one-shot migration tool — read a manual engine profile or flat
+    // llama config, print the row yaml, delete nothing. It is a command, not a
+    // serve: no guard, no config, no listener, and the only sanctioned reader
+    // of a manual profile or config.
     if let Some(code) = run_cli(words) {
         return code;
     }
@@ -1366,7 +1373,8 @@ mod tests {
             vec!["import".to_string()],
             vec!["import".to_string(), "strata".to_string()],
             vec!["import".to_string(), "ninfer".to_string(), profile.clone()],
-            vec!["import".to_string(), "llama".to_string(), profile.clone()],
+            vec!["import".to_string(), "basalt".to_string(), profile.clone()],
+            vec!["import".to_string(), "llama".to_string()],
             vec![
                 "import".to_string(),
                 "xolotl".to_string(),
@@ -1417,6 +1425,33 @@ mod tests {
             vec![
                 "import".to_string(),
                 "strata".to_string(),
+                profile.clone(),
+                "--merge".to_string(),
+                "row.yaml".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "llama".to_string(),
+                profile.clone(),
+                "tail".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "llama".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "llama".to_string(),
+                profile.clone(),
+                "--apply".to_string(),
+                "row.yaml".to_string(),
+                "extra".to_string(),
+            ],
+            vec![
+                "import".to_string(),
+                "llama".to_string(),
                 profile.clone(),
                 "--merge".to_string(),
                 "row.yaml".to_string(),
@@ -1604,6 +1639,161 @@ mod tests {
                 .filter_map(Result::ok)
                 .any(|e| e.file_name().to_string_lossy().ends_with(".sh.tmp")),
             "the CLI write leaves no temp"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The llama CLI path (cardless): emit-only prints and creates nothing;
+    /// `--apply` merges into a llama row, drops `host`/`port`, preserves the
+    /// row-only `cpu_offload` and `llama_server_exe` lines byte-verbatim,
+    /// deletes stale typed llama keys, and leaves unrelated row fields alone.
+    #[test]
+    fn run_cli_llama_emits_and_applies_with_row_only_keys_preserved() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-llama-apply");
+        let config = dir.join("config.yaml");
+        std::fs::write(
+            &config,
+            "# llama config\nname: qwen-27b\nmodel: D:/Models/new.gguf\n\
+             host: 0.0.0.0\nport: 8080\ncontext: 4096\nngl: 99\n\
+             extra_args: --embedding\n",
+        )
+        .expect("config");
+        let row = dir.join("row.yaml");
+        let body = "# keep me\nname: qwen-27b\nengine: llama\ncategory: WORK\n\
+                    vram_gb: 24.0\nmodel: D:/Models/old.gguf\n\
+                    cpu_offload: true # preserve verbatim\n\
+                    llama_server_exe: C:/Forks/a/llama-server.exe # preserve verbatim\n\
+                    jinja: true\nstrata_parallel: 3\n";
+        let row_bytes = body.as_bytes().to_vec();
+        std::fs::write(&row, body).expect("row");
+        assert_eq!(
+            run_cli(
+                ["import", "llama", &config.display().to_string()]
+                    .into_iter()
+                    .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            std::fs::read(&row).expect("row unchanged"),
+            row_bytes,
+            "emit-only touched the row"
+        );
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "llama",
+                    &config.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::SUCCESS)
+        );
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# keep me\n"), "header lost: {text}");
+        assert!(
+            text.contains("vram_gb: 24.0") && text.contains("strata_parallel: 3"),
+            "unrelated row fields lost: {text}"
+        );
+        assert!(
+            text.contains("cpu_offload: true # preserve verbatim\n")
+                && text.contains(
+                    "llama_server_exe: C:/Forks/a/llama-server.exe # preserve verbatim\n"
+                ),
+            "row-only lines must survive byte-verbatim: {text}"
+        );
+        assert!(
+            text.contains("model: D:/Models/new.gguf")
+                && text.contains("context: 4096")
+                && text.contains("ngl: 99")
+                && text.contains("extra_args: --embedding"),
+            "the block did not merge: {text}"
+        );
+        assert!(
+            !text.contains("jinja:") && !text.contains("host:") && !text.contains("port:"),
+            "stale typed key or dropped field survived: {text}"
+        );
+        assert!(
+            !std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .any(|e| e.file_name().to_string_lossy().ends_with(".sh.tmp")),
+            "the CLI write leaves no temp"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The llama CLI refusal door: junk, duplicate, and blank `model:` configs
+    /// refuse with a non-zero code and zero writes; a non-llama target refuses
+    /// and keeps its bytes.
+    #[test]
+    fn run_cli_llama_refuses_bad_config_and_non_llama_target() {
+        let dir = simpleharn::testutil::temp_dir("cli-import-llama-refuse");
+        let row = dir.join("row.yaml");
+        let body = "name: q\nengine: strata\n";
+        std::fs::write(&row, body).expect("row");
+        for (tag, config_body) in [
+            ("dup", "model: D:/Models/m.gguf\ncontext: 1\ncontext: 2\n"),
+            ("junk", "model: D:/Models/m.gguf\nthis is junk\n"),
+            ("blank-model", "model:   \ncontext: 4096\n"),
+        ] {
+            let config = dir.join(format!("{tag}.yaml"));
+            std::fs::write(&config, config_body).expect("config");
+            assert_eq!(
+                run_cli(
+                    ["import", "llama", &config.display().to_string()]
+                        .into_iter()
+                        .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse"
+            );
+            assert_eq!(
+                run_cli(
+                    [
+                        "import",
+                        "llama",
+                        &config.display().to_string(),
+                        "--apply",
+                        &row.display().to_string()
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                ),
+                Some(std::process::ExitCode::FAILURE),
+                "{tag} config must refuse apply"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("row"),
+                body,
+                "{tag} refusal wrote to the row"
+            );
+        }
+        let valid = dir.join("valid.yaml");
+        std::fs::write(&valid, "model: D:/Models/m.gguf\ncontext: 4096\n").expect("valid config");
+        assert_eq!(
+            run_cli(
+                [
+                    "import",
+                    "llama",
+                    &valid.display().to_string(),
+                    "--apply",
+                    &row.display().to_string()
+                ]
+                .into_iter()
+                .map(String::from)
+            ),
+            Some(std::process::ExitCode::FAILURE),
+            "a strata target row must refuse the llama apply"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("row"),
+            body,
+            "the wrong-target refusal wrote to the row"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

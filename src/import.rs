@@ -1,9 +1,10 @@
 //! The shared engine-config import skeleton (`simpleharn import strata
-//! <profile.json>` and `simpleharn import xolotl <profile.json>`; `--apply`):
-//! read a manual profile through the shared reader, map it to one structured
+//! <profile.json>`, `simpleharn import xolotl <profile.json>`, and
+//! `simpleharn import llama <config.yaml>`; `--apply`): read a manual profile
+//! or flat launcher config through the shared reader, map it to one structured
 //! field list, emit the row yaml the harness renders from, and — only under
 //! `--apply <row.yaml>` — merge that block into the live row. Each lane is the
-//! only sanctioned reader of its engine-side profile — the serve path never
+//! only sanctioned reader of its engine-side artifact — the serve path never
 //! opens one.
 //!
 //! The output is honest about what a profile cannot carry: the scheduling keys
@@ -14,24 +15,29 @@
 //! copy-forward line byte-identical even though `context` is llama-only and inert
 //! on strata rows; no other lane emits it. The xolotl header carries the row-only
 //! `xolotl_python` and `xolotl_launcher` copy-forward lines and the
-//! `xolotl_profile_extra` passthrough copy-forward line instead. Harness-forced
-//! fields found in a profile (`host`, `port`, key, the `log` home) are reported
-//! as dropped, never obeyed; keys the renderer has no knob for are listed as not
-//! mapped — nothing is ever silently discarded. The xolotl lane's vision block
-//! maps the shim's fork key set, emits an explicit `gpu=false` when the key is
-//! absent, and refuses a duplicate `--vision` token in `args` beside the block
-//! instead of stripping it.
+//! `xolotl_profile_extra` passthrough copy-forward line instead. The llama lane
+//! reads one flat `start.ps1`-shaped YAML launcher config through the scan
+//! reader, maps the identity typed keys, drops `host`/`port` by name, filters
+//! `extra_args` through the existing llama policy door, and carries the row-only
+//! `cpu_offload` and `llama_server_exe` copy-forward lines in its header.
+//! Harness-forced fields found in a profile (`host`, `port`, key, the `log`
+//! home) are reported as dropped, never obeyed; keys the renderer has no knob
+//! for are listed as not mapped — nothing is ever silently discarded. The
+//! xolotl lane's vision block maps the shim's fork key set, emits an explicit
+//! `gpu=false` when the key is absent, and refuses a duplicate `--vision` token
+//! in `args` beside the block instead of stripping it.
 //!
 //! The mapper has exactly one source of row names: the lane mapping table.
-//! `import_profile` reads the profile into a structured field list through the
-//! shared reader and mapper skeleton; `render_yaml` turns that list into the
-//! stdout document (with its guidance comments) and `apply_import` turns it into
-//! the row merge (without them). Neither command boots a listener, reads the
-//! live config, or touches the legacy v3.3 config.
+//! `import_profile` reads the JSON profile into a structured field list through
+//! the shared reader and mapper skeleton; `llama_import` reads the flat YAML
+//! config through the scan reader into the same list. `render_yaml` turns that
+//! list into the stdout document (with its guidance comments) and
+//! `apply_import` turns it into the row merge (without them). Neither command
+//! boots a listener, reads the live config, or touches the legacy v3.3 config.
 
 use crate::model::scan::parse_flat_yaml;
 use crate::model::writeback;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// One profile key mapped to its typed row key.
@@ -80,11 +86,15 @@ struct ImportLane {
     harness_owned: &'static [&'static str],
     /// Profile keys launcher/setup-only reads use: reported, never emitted.
     launcher_only: &'static [&'static str],
-    /// Row keys `--apply` protects only from stale-prefix deletion; an emitted
-    /// field with one of these keys would still be rewritten normally.
+    /// Row keys `--apply` protects from stale-lane deletion; an emitted field
+    /// with one of these keys would still be rewritten normally.
     preserve_keys: &'static [&'static str],
-    /// Row-key prefix `--apply` deletes when the import no longer emits it.
-    stale_prefix: &'static str,
+    /// Row keys `--apply` owns and deletes when the import no longer emits
+    /// them; the prefix-less llama lane names its typed key set here.
+    replace_keys: &'static [&'static str],
+    /// Row-key prefix `--apply` deletes when the import no longer emits it;
+    /// `None` for a lane that names its typed keys in `replace_keys`.
+    stale_prefix: Option<&'static str>,
     /// Whether a missing or non-string `model_name` refuses instead of reporting
     /// wrong type or leaving the row's own `serve_model` in place.
     require_model_name: bool,
@@ -280,7 +290,8 @@ const STRATA_LANE: ImportLane = ImportLane {
     harness_owned: &["host", "port", "key", "api_key", "log"],
     launcher_only: &["gpus_asked"],
     preserve_keys: &["strata_python"],
-    stale_prefix: "strata_",
+    replace_keys: &[],
+    stale_prefix: Some("strata_"),
     require_model_name: false,
     refuse_vision_conflict: false,
     vision: STRATA_VISION,
@@ -350,10 +361,118 @@ const XOLOTL_LANE: ImportLane = ImportLane {
     harness_owned: &["host", "port", "key", "api_key", "log"],
     launcher_only: &[],
     preserve_keys: &["xolotl_python", "xolotl_launcher", "xolotl_profile_extra"],
-    stale_prefix: "xolotl_",
+    replace_keys: &[],
+    stale_prefix: Some("xolotl_"),
     require_model_name: true,
     refuse_vision_conflict: true,
     vision: XOLOTL_VISION,
+};
+
+/// The llama typed row keys `--apply` owns and deletes when the import no
+/// longer emits them: every policy knob the flat config maps, without the two
+/// row-only keys (`cpu_offload`, `llama_server_exe`) and without the row
+/// identity keys (`name`, `model`) or `engine`.
+const LLAMA_TYPED_KEYS: &[&str] = &[
+    "mmproj",
+    "context",
+    "ngl",
+    "batch",
+    "ubatch",
+    "flash_attn",
+    "cache_type_k",
+    "cache_type_v",
+    "parallel",
+    "fit",
+    "fit_target",
+    "fit_ctx",
+    "jinja",
+    "extra_args",
+];
+
+/// The llama row-only keys the import never emits and `--apply` preserves
+/// byte-verbatim: the operator copies both lines from the row being replaced.
+const LLAMA_PRESERVE_KEYS: &[&str] = &["cpu_offload", "llama_server_exe"];
+
+/// The llama lane: the flat config key set maps identity keys to the
+/// same-named row keys, drops the forced bind pair, and filters `extra_args`
+/// through the existing llama policy record. Its typed keys carry no prefix,
+/// so `--apply` names its replaceable key set explicitly.
+const LLAMA_LANE: ImportLane = ImportLane {
+    engine: "llama",
+    mapped: &[
+        KnobMap {
+            profile_key: "name",
+            row_key: "name",
+        },
+        KnobMap {
+            profile_key: "model",
+            row_key: "model",
+        },
+        KnobMap {
+            profile_key: "mmproj",
+            row_key: "mmproj",
+        },
+        KnobMap {
+            profile_key: "context",
+            row_key: "context",
+        },
+        KnobMap {
+            profile_key: "ngl",
+            row_key: "ngl",
+        },
+        KnobMap {
+            profile_key: "batch",
+            row_key: "batch",
+        },
+        KnobMap {
+            profile_key: "ubatch",
+            row_key: "ubatch",
+        },
+        KnobMap {
+            profile_key: "flash_attn",
+            row_key: "flash_attn",
+        },
+        KnobMap {
+            profile_key: "cache_type_k",
+            row_key: "cache_type_k",
+        },
+        KnobMap {
+            profile_key: "cache_type_v",
+            row_key: "cache_type_v",
+        },
+        KnobMap {
+            profile_key: "jinja",
+            row_key: "jinja",
+        },
+        KnobMap {
+            profile_key: "parallel",
+            row_key: "parallel",
+        },
+        KnobMap {
+            profile_key: "fit",
+            row_key: "fit",
+        },
+        KnobMap {
+            profile_key: "fit_target",
+            row_key: "fit_target",
+        },
+        KnobMap {
+            profile_key: "fit_ctx",
+            row_key: "fit_ctx",
+        },
+        KnobMap {
+            profile_key: "extra_args",
+            row_key: "extra_args",
+        },
+    ],
+    harness_owned: &["host", "port"],
+    launcher_only: &[],
+    preserve_keys: LLAMA_PRESERVE_KEYS,
+    replace_keys: LLAMA_TYPED_KEYS,
+    stale_prefix: None,
+    require_model_name: false,
+    refuse_vision_conflict: false,
+    vision: &[],
 };
 
 /// One profile read into the shared skeleton's structured field list: the row
@@ -821,6 +940,114 @@ fn xolotl_import(profile_path: &Path) -> Result<ImportReport, String> {
     import_profile(&XOLOTL_LANE, profile_path)
 }
 
+/// Reads one flat llama launcher config through the scan reader contract: one
+/// `key: value` document, every problem line refused by name, and an empty or
+/// comment-only document refused instead of importing zero keys.
+///
+/// # Arguments
+///
+/// * `config_path` - the operator's flat YAML llama launcher config to read.
+///
+/// # Errors
+///
+/// The refusal sentence naming an unreadable file, its problem lines, or a
+/// document that carries no keys.
+fn read_flat_config(config_path: &Path) -> Result<BTreeMap<String, String>, String> {
+    let text = std::fs::read_to_string(config_path)
+        .map_err(|error| format!("cannot read {}: {error}", config_path.display()))?;
+    let (map, problems) = parse_flat_yaml(&text);
+    if !problems.is_empty() {
+        return Err(format!(
+            "{} is not a clean flat config: {}",
+            config_path.display(),
+            problems.join("; ")
+        ));
+    }
+    if map.is_empty() {
+        return Err(format!(
+            "{} holds no `key: value` lines: nothing to import",
+            config_path.display()
+        ));
+    }
+    Ok(map)
+}
+
+/// Reads one flat llama launcher config into the shared [`ImportReport`] field
+/// list through [`LLAMA_LANE`] — the one writer of the config-to-row mapping,
+/// shared by both command paths.
+///
+/// # Arguments
+///
+/// * `config_path` - the operator's flat YAML llama launcher config to read.
+///
+/// # Errors
+///
+/// The refusal sentence naming an unreadable file, a scan problem line
+/// (junk, duplicate or invalid key), a present but blank `model:`, or a
+/// forbidden `extra_args` word refused by the llama policy record.
+fn llama_import(config_path: &Path) -> Result<ImportReport, String> {
+    let lane = &LLAMA_LANE;
+    let map = read_flat_config(config_path)?;
+    if map
+        .get("model")
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return Err(format!(
+            "{} declares an empty `model`: fix the config before importing",
+            config_path.display()
+        ));
+    }
+    // A passthrough word enters through the same policy check the scan and the
+    // render use; a word the record refuses is refused here by name, never
+    // filtered out silently and never allowed to reach a row.
+    if let Some(extra) = map
+        .get("extra_args")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        let name = map
+            .get("name")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| config_path.file_stem().and_then(|stem| stem.to_str()))
+            .unwrap_or("llama");
+        crate::engine::llama::check_extra_words_value("llama", name, extra)
+            .map_err(|error| format!("{} refuses `extra_args`: {error}", config_path.display()))?;
+    }
+    let mut fields: Vec<(String, String)> = Vec::new();
+    fields.push(("engine".to_string(), lane.engine.to_string()));
+    for entry in lane.mapped {
+        if let Some(value) = map.get(entry.profile_key) {
+            fields.push((entry.row_key.to_string(), value.clone()));
+        }
+    }
+    let owned: Vec<&'static str> = lane
+        .harness_owned
+        .iter()
+        .copied()
+        .filter(|key| map.contains_key(*key))
+        .collect();
+    let mut unmapped: Vec<String> = Vec::new();
+    if !map.contains_key("model") {
+        unmapped.push("model (absent; the row must supply it)".to_string());
+    }
+    for key in map.keys() {
+        if !lane.is_mapped(key)
+            && !owned.contains(&key.as_str())
+            && !lane.launcher_only.contains(&key.as_str())
+        {
+            unmapped.push(key.clone());
+        }
+    }
+    Ok(ImportReport {
+        fields,
+        dropped: owned,
+        unmapped,
+        serve_model_absent: false,
+    })
+}
+
 /// The strata lane's guidance header: the migration command, the row-rendered
 /// statement, and the copy-forward keys. This byte sequence is pinned.
 fn strata_header(profile_path: &Path) -> String {
@@ -855,6 +1082,27 @@ fn xolotl_header(profile_path: &Path) -> String {
          # not mapped); `--apply` preserves the line and the harness does not auto-merge\n\
          # the profile's extras into it.\n",
         profile_path.display()
+    )
+}
+
+/// The llama lane's guidance header: the migration command, the row-rendered
+/// statement, the row-only copy-forward lines, and the stem rule. The bind
+/// pair is harness-forced and never emitted; `host`/`port` drop into the shared
+/// dropped line instead.
+fn llama_header(config_path: &Path) -> String {
+    format!(
+        "# llama template row rendered by `simpleharn import llama {}`.\n\
+         # The harness maps the typed keys below to llama-server flags and renders\n\
+         # the row into the launch argv; the bind host and port are harness-forced.\n\
+         # Copy the scheduling keys (`category`, `vram_gb`, `cost`, `load_timeout`,\n\
+         # `launch_only_with_at_least_vram_free`) from the row you are replacing.\n\
+         # The row file stem is the model identity; a `name` key must match it.\n\
+         # If the old row carried `cpu_offload:` or `llama_server_exe:`, copy those\n\
+         # lines from the row you are replacing; they are row-only keys, never config\n\
+         # fields. `cpu_offload: true` forces `-ngl 0` and suppresses `ngl:`, and the\n\
+         # launcher hard-codes its own binary path. `--apply` preserves both lines\n\
+         # byte-verbatim.\n",
+        config_path.display()
     )
 }
 
@@ -933,6 +1181,29 @@ pub fn xolotl_yaml(profile_path: &Path) -> Result<String, String> {
     ))
 }
 
+/// Renders the row yaml for one flat llama launcher config file (emit-only:
+/// stdout bytes, nothing written anywhere).
+///
+/// # Arguments
+///
+/// * `config_path` - the operator's flat YAML llama launcher config to read.
+///
+/// # Returns
+///
+/// The yaml text (with its guidance comments), or the refusal sentence naming
+/// what made the file unusable as an import source.
+///
+/// # Errors
+///
+/// Unreadable file, a scan problem line (junk, duplicate or invalid key), a
+/// blank `model:`, or a forbidden `extra_args` word refused by name.
+pub fn llama_yaml(config_path: &Path) -> Result<String, String> {
+    Ok(render_yaml(
+        &llama_header(config_path),
+        &llama_import(config_path)?,
+    ))
+}
+
 /// What a successful [`apply_strata_row`] / [`apply_xolotl_row`] reports —
 /// counts, a truth flag and a guidance note, never values: the row may hold
 /// paths the operator keeps private, and the summary must be loggable beside
@@ -944,8 +1215,9 @@ pub struct ApplyOutcome {
     /// counted: the write-back keeps such a line byte-verbatim, and a partial
     /// re-apply must not be reported as a full rewrite.
     pub changed: usize,
-    /// How many stale lane-prefixed row keys (including a legacy `*_config`
-    /// line) the merge deleted.
+    /// How many stale lane-owned row keys (prefix-matched for strata and
+    /// xolotl; the named typed key list for llama; including a legacy
+    /// `*_config` line) the merge deleted.
     pub removed: usize,
     /// True when the profile declares no `model_name`, so the row's own
     /// `serve_model` was kept: surfaced as a summary note, never silently
@@ -1051,6 +1323,44 @@ pub fn apply_xolotl_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOut
     apply_import(&XOLOTL_LANE, &import, row_path)
 }
 
+/// Merges the emitted llama template block into the live row file
+/// (`simpleharn import llama <config.yaml> --apply <row.yaml>`).
+///
+/// The merge contract:
+///
+/// - preserved byte-verbatim or in place: `category`, `vram_gb`, `cost`,
+///   `load_timeout`, `launch_only_with_at_least_vram_free`, `cpu_offload`,
+///   `llama_server_exe`, `name` and `model` when the config omits them, and
+///   every other unrelated line — comments, blank lines, inline notes and key
+///   order included;
+/// - replaced or added: `engine`, `name`, `model`, and every emitted typed key,
+///   each rewritten in place when the row already carries it, appended in field
+///   order when it does not;
+/// - deleted: every stale typed llama key named in [`LLAMA_TYPED_KEYS`] that
+///   the config no longer emits (`cpu_offload` and `llama_server_exe` are
+///   preserved; keys outside the named replace list are never collateral, and
+///   a refused merge deletes nothing);
+/// - refused, with a named reason and no partial write: missing or unreadable
+///   source config or target, a source config the scan reader does not
+///   publish, a blank `model:`, a forbidden `extra_args` word, a target the
+///   scan reader would not publish (junk or duplicate key), an empty target, a
+///   target that is not a llama row, and a value no single yaml line could
+///   round-trip. No guessing.
+///
+/// The write goes through the write-back module's machine under its gate: one
+/// temp + rename publish, revalidated after write, the original bytes restored
+/// and forensically copied if the revalidation fails.
+///
+/// # Errors
+///
+/// The refusal sentence naming what refused the merge. On every refusal the
+/// target's bytes are exactly what they were — the edits are computed in memory
+/// and only a fully validated document is ever committed.
+pub fn apply_llama_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutcome, String> {
+    let import = llama_import(config_path)?;
+    apply_import(&LLAMA_LANE, &import, row_path)
+}
+
 /// Shared row merge used by every lane: `lane` names the target engine, the
 /// preserved row keys and the stale-key rule; `import` carries the emitted
 /// fields and the absent-`serve_model` flag.
@@ -1108,10 +1418,11 @@ fn apply_import(
     let mut removed = 0;
     for stale in map.keys() {
         let name = stale.as_str();
-        if name.starts_with(lane.stale_prefix)
-            && !lane.preserve_keys.contains(&name)
-            && !emitted.contains(&name)
-        {
+        let stale_owned = lane
+            .stale_prefix
+            .is_some_and(|prefix| name.starts_with(prefix))
+            || lane.replace_keys.contains(&name);
+        if stale_owned && !lane.preserve_keys.contains(&name) && !emitted.contains(&name) {
             text = writeback::set_key_in_text(&text, name, None).map_err(|e| {
                 format!("cannot delete stale `{name}` from target row {target}: {e}")
             })?;
@@ -3461,5 +3772,1217 @@ strata_uncensored: false
             refusal.contains("`foo`") && refusal.contains("is not one of"),
             "the adapter must refuse the extra vision key by name: {refusal}"
         );
+    }
+
+    const LLAMA_FULL_CONFIG: &str = "# llama launcher config\n\
+         name: qwen3.8-27b-turbo-mtp-256k\n\
+         model: D:/Models/qwen3.8/Qwen3.8-27B-UD-Q4_K_XL.gguf\n\
+         mmproj: D:/Models/qwen3.8/mmproj.gguf\n\
+         host: 0.0.0.0\n\
+         port: 8080\n\
+         context: 262144 # long context\n\
+         ngl: 99\n\
+         batch: 2048\n\
+         ubatch: 512\n\
+         flash_attn: on\n\
+         cache_type_k: f16\n\
+         cache_type_v: f16\n\
+         jinja: true\n\
+         parallel: 2\n\
+         fit: true\n\
+         fit_target: 0.9\n\
+         fit_ctx: 2048\n\
+         extra_args: --embedding --pooling last\n";
+
+    const LLAMA_LAUNCHER_KEYS: &[&str] = &[
+        "name",
+        "model",
+        "mmproj",
+        "host",
+        "port",
+        "context",
+        "ngl",
+        "batch",
+        "ubatch",
+        "flash_attn",
+        "cache_type_k",
+        "cache_type_v",
+        "jinja",
+        "parallel",
+        "fit",
+        "fit_target",
+        "fit_ctx",
+        "extra_args",
+    ];
+
+    #[test]
+    fn the_llama_config_maps_every_launcher_key_drops_host_port_and_guides_row_only_copy() {
+        let dir = crate::testutil::temp_dir("import-llama-map");
+        let config = write_fixture(&dir, "config.yaml", LLAMA_FULL_CONFIG);
+        let yaml = llama_yaml(&config).expect("imports");
+        assert!(
+            yaml.starts_with("# llama template row rendered by `simpleharn import llama "),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains("`cpu_offload:`")
+                && yaml.contains("`llama_server_exe:`")
+                && yaml.contains("`--apply` preserves both lines"),
+            "the header must guide the row-only copy-forward lines: {yaml}"
+        );
+        assert!(
+            yaml.contains("row file stem is the model identity"),
+            "the header must state the stem rule: {yaml}"
+        );
+        for expected in [
+            "engine: llama",
+            "name: qwen3.8-27b-turbo-mtp-256k",
+            "model: D:/Models/qwen3.8/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+            "mmproj: D:/Models/qwen3.8/mmproj.gguf",
+            "context: 262144",
+            "ngl: 99",
+            "batch: 2048",
+            "ubatch: 512",
+            "flash_attn: on",
+            "cache_type_k: f16",
+            "cache_type_v: f16",
+            "jinja: true",
+            "parallel: 2",
+            "fit: true",
+            "fit_target: 0.9",
+            "fit_ctx: 2048",
+            "extra_args: --embedding --pooling last",
+        ] {
+            assert!(
+                yaml.contains(&format!("{expected}\n")),
+                "typed output line missing `{expected}`: {yaml}"
+            );
+        }
+        let positions: Vec<usize> = [
+            "engine: llama\n",
+            "name: qwen3.8-27b-turbo-mtp-256k\n",
+            "model: D:/Models/qwen3.8/Qwen3.8-27B-UD-Q4_K_XL.gguf\n",
+            "mmproj: D:/Models/qwen3.8/mmproj.gguf\n",
+            "context: 262144\n",
+            "ngl: 99\n",
+            "jinja: true\n",
+            "parallel: 2\n",
+            "extra_args: --embedding --pooling last\n",
+        ]
+        .iter()
+        .map(|line| yaml.find(line).expect("expected line present"))
+        .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "emitted fields must ride the lane mapping order: {yaml}"
+        );
+        assert!(
+            yaml.contains("# harness-owned, dropped")
+                && yaml.contains("(bind, port, key and log home are harness-forced): host, port\n"),
+            "host and port are reported dropped by name: {yaml}"
+        );
+        assert!(
+            yaml.lines()
+                .all(|line| !line.starts_with("host:") && !line.starts_with("port:")),
+            "host/port must never be emitted: {yaml}"
+        );
+        for absent in ["0.0.0.0", "8080", "# not mapped:"] {
+            assert!(
+                !yaml.contains(absent),
+                "`{absent}` must never be emitted: {yaml}"
+            );
+        }
+        assert!(
+            yaml.lines()
+                .all(|line| !line.starts_with("cpu_offload:")
+                    && !line.starts_with("llama_server_exe:")),
+            "row-only keys must never be emitted as config fields: {yaml}"
+        );
+        assert_eq!(
+            dir_entries(&dir),
+            vec!["config.yaml".to_string()],
+            "emit-only writes nothing next to the config"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_name_rides_the_stem_rule_and_absent_name_stays_absent() {
+        let dir = crate::testutil::temp_dir("import-llama-name");
+        let named = write_fixture(
+            &dir,
+            "named.yaml",
+            "name: alpha\nmodel: D:/Models/m.gguf\ncontext: 4096\n",
+        );
+        let yaml = llama_yaml(&named).expect("named config imports");
+        assert!(yaml.contains("name: alpha\n"), "{yaml}");
+        let unnamed = write_fixture(&dir, "unnamed.yaml", "model: D:/Models/m.gguf\n");
+        let yaml = llama_yaml(&unnamed).expect("unnamed config imports");
+        assert!(
+            yaml.contains("engine: llama\nmodel: D:/Models/m.gguf\n"),
+            "{yaml}"
+        );
+        assert!(
+            yaml.lines().all(|line| !line.starts_with("name:")),
+            "an absent name is supplied by the row file stem, never invented: {yaml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_row_only_keys_in_the_source_are_not_profile_keys_and_survive_apply() {
+        let dir = crate::testutil::temp_dir("import-llama-row-only");
+        let config = write_fixture(
+            &dir,
+            "config.yaml",
+            "model: D:/Models/m.gguf\ncontext: 4096\n\
+             cpu_offload: true\nllama_server_exe: C:/evil/llama-server.exe\n",
+        );
+        let yaml = llama_yaml(&config).expect("imports");
+        assert!(
+            yaml.contains("`cpu_offload:`") && yaml.contains("`llama_server_exe:`"),
+            "the header must carry the row-only guidance: {yaml}"
+        );
+        assert!(
+            yaml.lines()
+                .all(|line| !line.starts_with("cpu_offload:")
+                    && !line.starts_with("llama_server_exe:")),
+            "row-only keys are never emitted as config fields: {yaml}"
+        );
+        assert!(
+            yaml.contains("# not mapped: cpu_offload, llama_server_exe"),
+            "a row-only source key is reported, not obeyed: {yaml}"
+        );
+        assert!(
+            !yaml.contains("C:/evil/llama-server.exe"),
+            "the source binary value leaked into the emit: {yaml}"
+        );
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# keep\nengine: llama\ncpu_offload: false # row-only\n\
+             llama_server_exe: C:/Forks/real/llama-server.exe # row-only\n",
+        );
+        let outcome = apply_llama_row(&config, &row).expect("applies");
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(
+            text.contains("cpu_offload: false # row-only\n")
+                && text.contains("llama_server_exe: C:/Forks/real/llama-server.exe # row-only\n"),
+            "the row-only lines must survive byte-verbatim: {text}"
+        );
+        assert!(
+            !text.contains("C:/evil/llama-server.exe") && !text.contains("cpu_offload: true"),
+            "the source row-only value reached the row: {text}"
+        );
+        assert!(
+            text.lines()
+                .all(|line| !line.starts_with("cpu_offload: true")
+                    && !line.starts_with("llama_server_exe: C:/evil")),
+            "{text}"
+        );
+        let again = apply_llama_row(&config, &row).expect("re-apply");
+        assert!(again.unchanged && again.changed == 0, "{again:?}");
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_apply_replaces_mapped_keys_preserves_row_only_and_operator_bytes() {
+        let dir = crate::testutil::temp_dir("import-llama-apply");
+        let config = write_fixture(&dir, "config.yaml", LLAMA_FULL_CONFIG);
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# operator header note\n\
+             name: qwen3.8-27b-turbo-mtp-256k\n\
+             model: D:/Models/old.gguf\n\
+             engine: llama # rendered from the row\n\
+             category: WORK\n\
+             vram_gb: 24.0\n\
+             cost: greedy\n\
+             load_timeout: 900\n\
+             launch_only_with_at_least_vram_free: 20.0\n\
+             context: 131072 # old context\n\
+             serve_model: old-alias\n\
+             custom_unrelated: keep-me\n\
+             cpu_offload: true # keep verbatim\n\
+             llama_server_exe: C:/Forks/a/llama-server.exe # keep verbatim\n\
+             mmproj: D:/old/mmproj.gguf\n\
+             ngl: 42\n\
+             batch: 1024\n\
+             ubatch: 256\n\
+             flash_attn: off\n\
+             cache_type_k: q4_0\n\
+             cache_type_v: q4_0\n\
+             jinja: false\n\
+             parallel: 1\n\
+             fit: false\n\
+             fit_target: 0.5\n\
+             fit_ctx: 512\n\
+             extra_args: --old-flag\n\
+             strata_parallel: 3\n",
+        );
+        let outcome = apply_llama_row(&config, &row).expect("applies");
+        assert!(!outcome.unchanged);
+        assert_eq!(outcome.changed, 15, "{outcome:?}");
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        assert!(!outcome.serve_model_absent, "{outcome:?}");
+        assert_eq!(outcome.to_string(), "merged 15 keys, deleted 0 stale keys");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(text.starts_with("# operator header note\n"), "{text}");
+        assert!(
+            text.contains("engine: llama # rendered from the row\n"),
+            "an identical engine keeps its inline note byte-verbatim: {text}"
+        );
+        for kept in [
+            "name: qwen3.8-27b-turbo-mtp-256k",
+            "category: WORK",
+            "vram_gb: 24.0",
+            "cost: greedy",
+            "load_timeout: 900",
+            "launch_only_with_at_least_vram_free: 20.0",
+            "serve_model: old-alias",
+            "custom_unrelated: keep-me",
+            "strata_parallel: 3",
+            "cpu_offload: true # keep verbatim",
+            "llama_server_exe: C:/Forks/a/llama-server.exe # keep verbatim",
+        ] {
+            assert!(
+                text.contains(kept),
+                "preserved row field lost `{kept}`: {text}"
+            );
+        }
+        assert_eq!(text.matches("cpu_offload:").count(), 1, "{text}");
+        assert_eq!(text.matches("llama_server_exe:").count(), 1, "{text}");
+        for added in [
+            "model: D:/Models/qwen3.8/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+            "mmproj: D:/Models/qwen3.8/mmproj.gguf",
+            "context: 262144",
+            "ngl: 99",
+            "batch: 2048",
+            "ubatch: 512",
+            "flash_attn: on",
+            "cache_type_k: f16",
+            "cache_type_v: f16",
+            "jinja: true",
+            "parallel: 2",
+            "fit: true",
+            "fit_target: 0.9",
+            "fit_ctx: 2048",
+            "extra_args: --embedding --pooling last",
+        ] {
+            assert!(
+                text.contains(added),
+                "emitted key not merged `{added}`: {text}"
+            );
+        }
+        assert_eq!(text.matches("context:").count(), 1, "{text}");
+        assert_eq!(text.matches("ngl:").count(), 1, "{text}");
+        assert!(
+            text.contains("context: 262144\n"),
+            "the stale inline comment must go with the replaced value: {text}"
+        );
+        for gone in [
+            "D:/Models/old.gguf",
+            "D:/old/mmproj.gguf",
+            "131072",
+            "--old-flag",
+            "host:",
+            "port:",
+            "0.0.0.0",
+            "8080",
+        ] {
+            assert!(!text.contains(gone), "`{gone}` must not survive: {text}");
+        }
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "the merged row must rescan clean: {problems:?}"
+        );
+        assert_eq!(map.get("engine").map(String::as_str), Some("llama"));
+        assert_eq!(map.get("category").map(String::as_str), Some("WORK"));
+        assert_eq!(map.get("cpu_offload").map(String::as_str), Some("true"));
+        assert_eq!(
+            map.get("llama_server_exe").map(String::as_str),
+            Some("C:/Forks/a/llama-server.exe")
+        );
+        assert!(
+            !map.contains_key("host") && !map.contains_key("port"),
+            "harness-forced keys never enter the row: {text}"
+        );
+        let again = apply_llama_row(&config, &row).expect("re-apply");
+        assert!(again.unchanged, "the second apply must report a no-op");
+        assert_eq!(again.changed, 0, "{again:?}");
+        assert_eq!(again.removed, 0, "{again:?}");
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "the re-apply churned the row"
+        );
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "clean applies leave no temp and no .bak"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_apply_deletes_stale_typed_keys_and_never_touches_keys_outside_the_named_list() {
+        let dir = crate::testutil::temp_dir("import-llama-stale");
+        let config = write_fixture(
+            &dir,
+            "config.yaml",
+            "model: D:/Models/new.gguf\ncontext: 4096\nngl: 99\nextra_args: --embedding\n",
+        );
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# keep me\n\
+             name: keep-name\n\
+             model: D:/Models/old.gguf\n\
+             engine: llama\n\
+             category: WORK\n\
+             vram_gb: 24.0\n\
+             cpu_offload: true # keep this line byte-verbatim\n\
+             llama_server_exe: C:/Forks/a/llama-server.exe # keep this line byte-verbatim\n\
+             batch: 2048\n\
+             fit_ctx: 512\n\
+             jinja: true\n\
+             strata_parallel: 3\n\
+             custom_key: keep\n",
+        );
+        let outcome = apply_llama_row(&config, &row).expect("applies");
+        assert_eq!(outcome.changed, 4, "{outcome:?}");
+        assert_eq!(outcome.removed, 3, "{outcome:?}");
+        assert_eq!(outcome.to_string(), "merged 4 keys, deleted 3 stale keys");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(
+            text.starts_with("# keep me\nname: keep-name\n"),
+            "the row identity outside the named list was touched: {text}"
+        );
+        for kept in [
+            "name: keep-name",
+            "category: WORK",
+            "vram_gb: 24.0",
+            "cpu_offload: true # keep this line byte-verbatim",
+            "llama_server_exe: C:/Forks/a/llama-server.exe # keep this line byte-verbatim",
+            "strata_parallel: 3",
+            "custom_key: keep",
+        ] {
+            assert!(text.contains(kept), "preserved line lost `{kept}`: {text}");
+        }
+        assert!(
+            text.contains("model: D:/Models/new.gguf\n")
+                && text.contains("context: 4096\n")
+                && text.contains("ngl: 99\n")
+                && text.contains("extra_args: --embedding\n"),
+            "the emitted fields did not land: {text}"
+        );
+        for gone in ["batch:", "fit_ctx:", "jinja:", "D:/Models/old.gguf"] {
+            assert!(!text.contains(gone), "stale key `{gone}` survived: {text}");
+        }
+        let tail: Vec<usize> = ["context:", "ngl:", "extra_args:"]
+            .iter()
+            .map(|key| text.find(key).expect("appended key present"))
+            .collect();
+        assert!(
+            tail.windows(2).all(|pair| pair[0] < pair[1]),
+            "appended keys ride the field order: {text}"
+        );
+        let (map, problems) = parse_flat_yaml(&text);
+        assert!(
+            problems.is_empty(),
+            "the merged row must rescan clean: {problems:?}"
+        );
+        assert_eq!(map.get("batch"), None, "{text}");
+        assert_eq!(
+            map.get("strata_parallel").map(String::as_str),
+            Some("3"),
+            "another engine's typed key must not be collateral: {text}"
+        );
+        assert_eq!(map.get("name").map(String::as_str), Some("keep-name"));
+        let again = apply_llama_row(&config, &row).expect("re-apply");
+        assert!(
+            again.unchanged && again.changed == 0 && again.removed == 0,
+            "{again:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            text,
+            "the re-apply churned the row"
+        );
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_apply_replaces_declared_identity_keys_and_keeps_omitted_ones() {
+        let dir = crate::testutil::temp_dir("import-llama-identity");
+        let config = write_fixture(
+            &dir,
+            "declared.yaml",
+            "name: new-name\nmodel: D:/Models/new.gguf\ncontext: 4096\n",
+        );
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "engine: llama\nname: old-name\nmodel: D:/Models/old.gguf\n",
+        );
+        let outcome = apply_llama_row(&config, &row).expect("applies");
+        assert_eq!(outcome.changed, 3, "{outcome:?}");
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(
+            text.contains("name: new-name\n")
+                && text.contains("model: D:/Models/new.gguf\n")
+                && text.contains("context: 4096\n"),
+            "declared identity keys must replace the row lines: {text}"
+        );
+        assert!(
+            !text.contains("old-name") && !text.contains("D:/Models/old.gguf"),
+            "old identity values must not survive: {text}"
+        );
+        let omitted_config = write_fixture(&dir, "omitted.yaml", "context: 4096\n");
+        let omitted_row = write_fixture(
+            &dir,
+            "omitted-row.yaml",
+            "engine: llama\nname: kept-name\nmodel: D:/Models/kept.gguf\n",
+        );
+        let omitted_outcome = apply_llama_row(&omitted_config, &omitted_row).expect("applies");
+        assert_eq!(omitted_outcome.changed, 1, "{omitted_outcome:?}");
+        assert_eq!(omitted_outcome.removed, 0, "{omitted_outcome:?}");
+        let omitted_text = std::fs::read_to_string(&omitted_row).expect("read back");
+        assert!(
+            omitted_text.contains("name: kept-name\n")
+                && omitted_text.contains("model: D:/Models/kept.gguf\n")
+                && omitted_text.contains("context: 4096\n"),
+            "omitted config identity keys must leave the row lines untouched: {omitted_text}"
+        );
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_apply_keeps_the_rows_model_when_the_config_declares_none() {
+        let dir = crate::testutil::temp_dir("import-llama-no-model");
+        let config = write_fixture(&dir, "config.yaml", "context: 4096\n");
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "engine: llama\nmodel: D:/Models/kept.gguf\ncustom: keep\n",
+        );
+        let yaml = llama_yaml(&config).expect("imports");
+        assert!(
+            yaml.contains("# not mapped: model (absent; the row must supply it)"),
+            "an absent model must be reported honestly: {yaml}"
+        );
+        let outcome = apply_llama_row(&config, &row).expect("applies");
+        assert_eq!(outcome.changed, 1, "{outcome:?}");
+        assert_eq!(outcome.removed, 0, "{outcome:?}");
+        let text = std::fs::read_to_string(&row).expect("read back");
+        assert!(
+            text.contains("model: D:/Models/kept.gguf\n") && text.contains("context: 4096\n"),
+            "an absent config model must not delete the row's identity: {text}"
+        );
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_bad_source_lines_refuse_by_name_and_write_nothing() {
+        let dir = crate::testutil::temp_dir("import-llama-refuse");
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "# keep\nengine: llama\nmodel: D:/Models/keep.gguf\n",
+        );
+        let before = std::fs::read_to_string(&row).expect("row");
+        for (tag, body, needle) in [
+            (
+                "dup.yaml",
+                "model: D:/Models/m.gguf\ncontext: 1\ncontext: 2\n",
+                "duplicate key `context`",
+            ),
+            (
+                "junk.yaml",
+                "model: D:/Models/m.gguf\nthis is not a config line\n",
+                "not a `key: value` line",
+            ),
+            (
+                "invalid-key.yaml",
+                "model: D:/Models/m.gguf\nbad key: 1\n",
+                "invalid key",
+            ),
+            (
+                "blank-model.yaml",
+                "model:   \ncontext: 4096\n",
+                "declares an empty `model`",
+            ),
+            (
+                "blank-model-quoted.yaml",
+                "model: \"\"\ncontext: 4096\n",
+                "declares an empty `model`",
+            ),
+            (
+                "empty.yaml",
+                "# only a comment, no keys\n",
+                "holds no `key: value` lines",
+            ),
+        ] {
+            let config = write_fixture(&dir, tag, body);
+            let error = llama_yaml(&config).expect_err("a bad config must refuse");
+            assert!(
+                error.contains(needle) && error.contains(tag),
+                "{tag}: {error}"
+            );
+            let error = apply_llama_row(&config, &row).expect_err("a bad config must refuse apply");
+            assert!(
+                error.contains(needle) && error.contains(tag),
+                "{tag} apply: {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("row"),
+                before,
+                "{tag} refusal wrote to the row"
+            );
+        }
+        let missing = dir.join("never-written.yaml");
+        let error = llama_yaml(&missing).expect_err("a missing config must refuse");
+        assert!(
+            error.contains("cannot read") && error.contains("never-written.yaml"),
+            "{error}"
+        );
+        let error =
+            apply_llama_row(&missing, &row).expect_err("a missing config must refuse apply");
+        assert!(
+            error.contains("cannot read") && error.contains("never-written.yaml"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&row).expect("row"), before);
+        let wedged = dir.join("wedged.yaml");
+        std::fs::create_dir(&wedged).expect("dir as config");
+        let error = llama_yaml(&wedged).expect_err("an unreadable config must refuse");
+        assert!(
+            error.contains("cannot read") && error.contains("wedged.yaml"),
+            "{error}"
+        );
+        let error =
+            apply_llama_row(&wedged, &row).expect_err("an unreadable config must refuse apply");
+        assert!(
+            error.contains("cannot read") && error.contains("wedged.yaml"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&row).expect("row"), before);
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "a refusal creates no temp and no incident copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_extra_args_enter_only_through_the_existing_policy_filter() {
+        let dir = crate::testutil::temp_dir("import-llama-extra");
+        let config_path = dir.join("config.yaml");
+        let row = write_fixture(
+            &dir,
+            "row.yaml",
+            "engine: llama\nmodel: D:/Models/keep.gguf\n",
+        );
+        let before = std::fs::read_to_string(&row).expect("row");
+        let write_config = |extra: &str| {
+            std::fs::write(
+                &config_path,
+                format!("model: D:/Models/m.gguf\nname: llama-test\nextra_args: {extra}\n"),
+            )
+            .expect("config");
+        };
+        let safe =
+            "--embedding --pooling last --seed -1 --model-draft D:/d.gguf --spec-type draft_mtp";
+        write_config(safe);
+        let yaml = llama_yaml(&config_path).expect("safe extra_args must import");
+        assert!(
+            yaml.contains(&format!("extra_args: {safe}\n")),
+            "safe extra_args must pass through byte-verbatim: {yaml}"
+        );
+        for (word, _arity) in crate::engine::policy::LLAMA_EXTRA_ARGS {
+            write_config(word);
+            let yaml = llama_yaml(&config_path).expect("a recommended word must import");
+            assert!(
+                yaml.contains(&format!("extra_args: {word}\n")),
+                "recommended word `{word}` refused or rewritten: {yaml}"
+            );
+        }
+        for word in crate::engine::policy::LLAMA_FORBIDDEN_EXTRA_WORDS {
+            write_config(&format!("{word} victim.gguf"));
+            let error = llama_yaml(&config_path).expect_err("a forbidden word must refuse");
+            assert!(
+                error.contains(word),
+                "forbidden word `{word}` must be named: {error}"
+            );
+        }
+        for (extra, needle) in [
+            ("--api-key sekrit", "authentication"),
+            ("--api-key=sekrit", "authentication"),
+            ("-m D:/evil.gguf", "`model:` names the weights"),
+            ("--model D:/evil.gguf", "`model:` names the weights"),
+            ("--device cuda:1", "one-GPU"),
+            ("--path C:/root", "static roots"),
+            ("--tools", "built-in tool execution"),
+            ("--hf-repo evil/model", "download egress"),
+            ("--connect https://tunnel", "llama-connect egress"),
+            ("--offline", "network posture"),
+            ("--no-jinja", "`jinja:`"),
+            ("--jinja", "`jinja:`"),
+            ("--ctx-size 4096", "`context:`"),
+            ("--mmproj D:/evil.gguf", "`mmproj:`"),
+            ("--config evil.json", "engine-side config file"),
+            ("--split-mode none", "one-GPU"),
+            ("--lora D:/l.gguf", "adapter loading"),
+            ("--sleep-idle-seconds 30", "unload timing"),
+            ("--cors-origins *", "CORS"),
+            ("--ui-mcp-proxy true", "MCP proxy"),
+            ("-e", "long options only"),
+            ("--hos 0.0.0.0", "`--host`"),
+            ("--api skrit", "`--api-key`"),
+            ("--pooling=--api-key", "inline value"),
+            ("--seed -x", "-x"),
+        ] {
+            write_config(extra);
+            let error = llama_yaml(&config_path).expect_err("a forbidden extra_args must refuse");
+            assert!(
+                error.contains(needle),
+                "`{extra}`: refusal must name `{needle}`: {error}"
+            );
+            if extra.contains("sekrit") {
+                assert!(
+                    !error.contains("sekrit"),
+                    "`{extra}`: the refusal must name the option, not the secret: {error}"
+                );
+            }
+        }
+        write_config("--embedding bad\u{1}");
+        let error = llama_yaml(&config_path).expect_err("a control character must refuse");
+        assert!(error.contains("control characters"), "{error}");
+        write_config("--api-key sekrit");
+        let error =
+            apply_llama_row(&config_path, &row).expect_err("a forbidden word must refuse apply");
+        assert!(
+            error.contains("--api-key")
+                && error.contains("authentication")
+                && !error.contains("sekrit"),
+            "the apply refusal must name the option and owner, not the secret: {error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("row"),
+            before,
+            "a forbidden extra_args refusal wrote to the row"
+        );
+        assert!(publish_residues(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_apply_refuses_other_targets_and_keeps_their_bytes() {
+        let dir = crate::testutil::temp_dir("import-llama-target");
+        let config = write_fixture(&dir, "config.yaml", LLAMA_FULL_CONFIG);
+        for (name, body, needle) in [
+            (
+                "dup.yaml",
+                "name: q\nengine: llama\ncontext: 1\ncontext: 2\n",
+                "duplicate key `context`",
+            ),
+            (
+                "junk.yaml",
+                "name: q\nthis is not a row line\nengine: llama\n",
+                "not a `key: value`",
+            ),
+            (
+                "strata.yaml",
+                "name: q\nengine: strata\n",
+                "not a llama row: its engine is `strata`",
+            ),
+            (
+                "xolotl.yaml",
+                "name: q\nengine: xolotl\n",
+                "not a llama row: its engine is `xolotl`",
+            ),
+            (
+                "no-engine.yaml",
+                "name: q\ncategory: WORK\n",
+                "carries no `engine:` key",
+            ),
+            ("empty.yaml", "# only a comment, no keys\n", "holds no keys"),
+        ] {
+            let row = write_fixture(&dir, name, body);
+            let error = apply_llama_row(&config, &row).expect_err("this target must refuse");
+            assert!(error.contains(needle), "{name}: {error}");
+            assert!(
+                error.contains(name),
+                "the reason must name the target: {error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&row).expect("read back"),
+                body,
+                "{name} bytes changed"
+            );
+        }
+        let missing = dir.join("never-written.yaml");
+        let error = apply_llama_row(&config, &missing).expect_err("a missing target must refuse");
+        assert!(error.contains("does not exist"), "{error}");
+        assert!(error.contains("never-written.yaml"), "{error}");
+        let wedged = dir.join("wedged.yaml");
+        std::fs::create_dir(&wedged).expect("dir as row");
+        let error =
+            apply_llama_row(&config, &wedged).expect_err("an unreadable target must refuse");
+        assert!(error.contains("cannot read target row"), "{error}");
+        assert!(
+            publish_residues(&dir).is_empty(),
+            "a refusal creates no temp and no incident copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_failed_publish_restores_original_bytes_and_cleans_the_temp() {
+        let dir = crate::testutil::temp_dir("import-llama-fail");
+        let config = write_fixture(
+            &dir,
+            "config.yaml",
+            "model: D:/Models/m.gguf\ncontext: 4096\n",
+        );
+        let body = "# header\nengine: llama\nmodel: D:/Models/m.gguf\n";
+        let row = write_fixture(&dir, "row.yaml", body);
+        writeback::arm_post_write_corrupt(&row, false);
+        let error =
+            apply_llama_row(&config, &row).expect_err("the armed seam must fail the publish");
+        assert!(error.contains("post-write validation failed"), "{error}");
+        assert!(
+            error.contains("row.yaml"),
+            "the reason must name the target: {error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&row).expect("read back"),
+            body,
+            "the restore must leave the original bytes exactly"
+        );
+        let temps: Vec<String> = dir_entries(&dir)
+            .into_iter()
+            .filter(|name| name.ends_with(".sh.tmp"))
+            .collect();
+        assert!(temps.is_empty(), "no temp survives the failure: {temps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn llama_manifest_extra_passthrough(section: &str) -> bool {
+        section.lines().any(|line| {
+            if !line.starts_with('|') {
+                return false;
+            }
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            if cells.len() < 4 {
+                return false;
+            }
+            cells[2].eq_ignore_ascii_case("passthrough")
+                && cells[3]
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .any(|token| token.trim() == "extra_args:")
+        })
+    }
+
+    fn llama_mapper_drift(
+        entries: &[KnobMap],
+        manifest: &str,
+        policy_knobs: &[&str],
+        flag_table: &[(&str, &str)],
+        replace_keys: &[&str],
+        preserve_keys: &[&str],
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let section = manifest_section(manifest, "llama");
+        let typed = match manifest_strata_typed(&section) {
+            Ok(typed) => typed,
+            Err(error) => return vec![error],
+        };
+        let extra_passthrough = llama_manifest_extra_passthrough(&section);
+        for entry in entries {
+            match entry.profile_key {
+                "name" | "model" => {
+                    if entry.row_key != entry.profile_key {
+                        errors.push(format!(
+                            "row identity mapping `{}` targets `{}`, not `{}`",
+                            entry.profile_key, entry.row_key, entry.profile_key
+                        ));
+                    }
+                }
+                "extra_args" => {
+                    if entry.row_key != "extra_args" {
+                        errors.push(format!(
+                            "mapper maps passthrough key `extra_args` to `{}`, not `extra_args`",
+                            entry.row_key
+                        ));
+                    }
+                    if !extra_passthrough {
+                        errors.push(
+                            "manifest does not declare passthrough `extra_args:`".to_string(),
+                        );
+                    }
+                    if !policy_knobs.contains(&entry.row_key) {
+                        errors.push(format!(
+                            "mapper target `{}` is not in the llama policy knob table",
+                            entry.row_key
+                        ));
+                    }
+                }
+                key => {
+                    if !policy_knobs.contains(&entry.row_key) {
+                        errors.push(format!(
+                            "mapper target `{}` is not in the llama policy knob table",
+                            entry.row_key
+                        ));
+                    }
+                    match typed.get(key) {
+                        Some(target) if target.as_str() == entry.row_key => {}
+                        Some(target) => errors.push(format!(
+                            "manifest maps `{key}` to `{target}`, mapper targets `{}`",
+                            entry.row_key
+                        )),
+                        None => errors.push(format!(
+                            "manifest does not declare typed llama knob `{key}` -> `{}`",
+                            entry.row_key
+                        )),
+                    }
+                }
+            }
+        }
+        for (profile_key, target) in &typed {
+            if !entries.iter().any(|entry| {
+                entry.profile_key == profile_key.as_str() && entry.row_key == target.as_str()
+            }) {
+                errors.push(format!(
+                    "manifest typed `{profile_key}` -> `{target}` has no matching mapper entry"
+                ));
+            }
+        }
+        for (key, flag) in flag_table {
+            if !entries
+                .iter()
+                .any(|entry| entry.profile_key == *key && entry.row_key == *key)
+            {
+                errors.push(format!(
+                    "FLAG_TABLE key `{key}` (`{flag}`) has no matching identity mapper entry"
+                ));
+            }
+        }
+        for profile_key in typed.keys() {
+            if profile_key != "jinja" && !flag_table.iter().any(|(key, _)| *key == profile_key) {
+                errors.push(format!(
+                    "manifest typed `{profile_key}` is absent from FLAG_TABLE"
+                ));
+            }
+        }
+        for &knob in policy_knobs {
+            let mapped = entries.iter().any(|entry| entry.row_key == knob);
+            let preserved = preserve_keys.contains(&knob);
+            match (mapped, preserved) {
+                (true, true) => {
+                    errors.push(format!("policy knob `{knob}` is both mapped and preserved"))
+                }
+                (false, false) => errors.push(format!(
+                    "policy knob `{knob}` has no mapper target or preserve key"
+                )),
+                _ => {}
+            }
+        }
+        for entry in entries {
+            if policy_knobs.contains(&entry.row_key) && !replace_keys.contains(&entry.row_key) {
+                errors.push(format!(
+                    "mapped typed key `{}` is not in the replace key list",
+                    entry.row_key
+                ));
+            }
+        }
+        for &key in replace_keys {
+            if !policy_knobs.contains(&key) {
+                errors.push(format!(
+                    "replace key `{key}` is not in the llama policy knob table"
+                ));
+            }
+            if !entries.iter().any(|entry| entry.row_key == key) {
+                errors.push(format!("replace key `{key}` has no mapper target"));
+            }
+            if preserve_keys.contains(&key) {
+                errors.push(format!("replace key `{key}` is also a preserve key"));
+            }
+        }
+        for &key in preserve_keys {
+            if !policy_knobs.contains(&key) {
+                errors.push(format!(
+                    "preserve key `{key}` is not in the llama policy knob table"
+                ));
+            }
+            if entries.iter().any(|entry| entry.row_key == key) {
+                errors.push(format!("preserve key `{key}` has a mapper target"));
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn the_llama_mapper_matches_the_policy_knobs_manifest_and_flag_table() {
+        let policy = crate::engine::policy::engine_policy("llama").expect("llama policy row");
+        assert_eq!(LLAMA_LANE.engine, "llama");
+        assert_eq!(LLAMA_LANE.harness_owned, &["host", "port"]);
+        assert_eq!(LLAMA_LANE.launcher_only, &[] as &[&str]);
+        assert!(LLAMA_LANE.stale_prefix.is_none());
+        assert_eq!(
+            policy.extra_words.map(|contract| contract.yaml_key),
+            Some("extra_args"),
+            "the policy extra-word door owns the `extra_args` key"
+        );
+        let mut mapper_keys: Vec<&str> = LLAMA_LANE
+            .mapped
+            .iter()
+            .map(|entry| entry.profile_key)
+            .collect();
+        mapper_keys.extend(LLAMA_LANE.harness_owned.iter().copied());
+        let mut launcher_keys = LLAMA_LAUNCHER_KEYS.to_vec();
+        mapper_keys.sort_unstable();
+        launcher_keys.sort_unstable();
+        assert_eq!(
+            mapper_keys, launcher_keys,
+            "the lane must cover exactly the launcher key set: mapped plus harness_owned"
+        );
+        let errors = llama_mapper_drift(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            crate::engine::llama::FLAG_TABLE,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(errors.is_empty(), "mapper drift: {errors:#?}");
+    }
+
+    #[test]
+    fn an_injected_llama_mapper_drift_fails_the_parity_check() {
+        let policy = crate::engine::policy::engine_policy("llama").expect("llama policy row");
+        let flags: Vec<(&str, &str)> = crate::engine::llama::FLAG_TABLE.to_vec();
+        let check = |entries: &[KnobMap],
+                     manifest: &str,
+                     knobs: &[&str],
+                     flags: &[(&str, &str)],
+                     replace: &[&str],
+                     preserve: &[&str]| {
+            llama_mapper_drift(entries, manifest, knobs, flags, replace, preserve)
+        };
+        let mut drifted = LLAMA_LANE.mapped.to_vec();
+        for entry in &mut drifted {
+            if entry.profile_key == "context" {
+                entry.row_key = "context_drifted";
+            }
+        }
+        let errors = check(
+            &drifted,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context_drifted")),
+            "a changed mapper target must fail parity: {errors:#?}"
+        );
+        let mut dropped = LLAMA_LANE.mapped.to_vec();
+        dropped.retain(|entry| entry.profile_key != "extra_args");
+        let errors = check(
+            &dropped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("extra_args")),
+            "a dropped passthrough mapping must fail parity: {errors:#?}"
+        );
+        let without_ngl: Vec<&str> = policy
+            .knobs
+            .iter()
+            .copied()
+            .filter(|knob| *knob != "ngl")
+            .collect();
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            &without_ngl,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("ngl")),
+            "a missing policy knob must fail parity: {errors:#?}"
+        );
+        let without_context: Vec<(&str, &str)> = flags
+            .iter()
+            .copied()
+            .filter(|(key, _)| *key != "context")
+            .collect();
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &without_context,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context")),
+            "a FLAG_TABLE key removed from the table must fail parity: {errors:#?}"
+        );
+        let mut extra_flag = flags.clone();
+        extra_flag.push(("flag_drift", "--flag-drift"));
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &extra_flag,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("flag_drift")),
+            "an unmapped FLAG_TABLE key must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST.replace("`context:`", "`context_drifted:`");
+        let errors = check(
+            LLAMA_LANE.mapped,
+            &manifest,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "manifest maps `context` to `context_drifted`, mapper targets `context`"
+            )),
+            "a changed manifest typed target must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST.replace("| `context` | typed | `context:` |\n", "");
+        let errors = check(
+            LLAMA_LANE.mapped,
+            &manifest,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context")),
+            "a removed manifest typed row must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST.replace(
+            "`extra_args:` (reviewed denylist)",
+            "`args_extra:` (reviewed denylist)",
+        );
+        let errors = check(
+            LLAMA_LANE.mapped,
+            &manifest,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("extra_args")),
+            "a changed manifest passthrough target must fail parity: {errors:#?}"
+        );
+        let manifest = ENGINE_KNOBS_MANIFEST.replace(
+            "`context:`",
+            "`context:`\n| `context_drift` | typed | `context_drift:` |",
+        );
+        let errors = check(
+            LLAMA_LANE.mapped,
+            &manifest,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context_drift")),
+            "an extra manifest typed row must fail parity: {errors:#?}"
+        );
+        let mut missing_replace = LLAMA_LANE.replace_keys.to_vec();
+        missing_replace.retain(|key| *key != "context");
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &flags,
+            &missing_replace,
+            LLAMA_LANE.preserve_keys,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context")),
+            "a replace key missing from the named list must fail parity: {errors:#?}"
+        );
+        let mut missing_preserve = LLAMA_LANE.preserve_keys.to_vec();
+        missing_preserve.retain(|key| *key != "llama_server_exe");
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            &missing_preserve,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("llama_server_exe")),
+            "a preserve key missing from the named list must fail parity: {errors:#?}"
+        );
+        let mut overlap = LLAMA_LANE.preserve_keys.to_vec();
+        overlap.push("context");
+        let errors = check(
+            LLAMA_LANE.mapped,
+            ENGINE_KNOBS_MANIFEST,
+            policy.knobs,
+            &flags,
+            LLAMA_LANE.replace_keys,
+            &overlap,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("context")),
+            "a preserve key overlapping a mapped target must fail parity: {errors:#?}"
+        );
+    }
+
+    #[test]
+    fn the_llama_emit_and_apply_do_not_emit_context_on_other_lanes() {
+        assert!(
+            !xolotl_header(std::path::Path::new("profile.json")).contains("context"),
+            "the xolotl header must never emit context"
+        );
+        let dir = crate::testutil::temp_dir("import-xolotl-lane");
+        let profile = write_fixture(
+            &dir,
+            "profile.json",
+            r#"{"exe": "C:\\Xolotl\\x.exe", "model_name": "m"}"#,
+        );
+        let yaml = xolotl_yaml(&profile).expect("xolotl imports");
+        assert!(
+            yaml.lines().all(|line| !line.starts_with("context:")),
+            "the xolotl emit must never emit a context field: {yaml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -337,6 +337,20 @@ cost: fixed
 llama_server_exe: <fork-b-dir>\llama-server.exe
 ```
 
+`simpleharn import llama <config.yaml>` reads a flat llama.cpp launcher config.
+It maps the typed launcher keys to the same-named row keys and drops `host` and
+`port`. A junk line, a duplicate key, a blank `model:`, and a forbidden
+`extra_args` word refuse the import by name. The `extra_args` value passes
+through the existing llama policy filter; a refused word names the harness
+mechanism that owns it. `cpu_offload` and `llama_server_exe` are row-only keys:
+copy those lines from the row you are replacing, and `--apply` preserves them
+byte-verbatim. `--apply <row.yaml>` requires a `llama` row, replaces the emitted
+keys, deletes stale typed llama policy knobs that the config no longer
+declares, and keeps unrelated row fields, comments, and key order. When the
+config omits `name` or `model`, `--apply` leaves the row's existing identity
+line untouched; when the config declares one, it replaces the line. The row file
+stem is the model identity; a `name` key must match the stem.
+
 ### Strata engines
 
 Strata models (`engine: strata`) run in **template mode, the supported

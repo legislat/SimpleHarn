@@ -119,6 +119,45 @@ and key order are preserved. The reply line counts the row lines that changed.
 The mapping rules and the vision key set are in `docs/reference/MODELS.md`
 (Xolotl engines).
 
+## `import llama`
+
+The migration verb for a flat llama.cpp launcher config. It reads the config
+and emits the model-row YAML knob block. It is a command, not a serve: no
+single-instance guard, no config read, and no listener. It is the sanctioned
+reader of an operator llama config.
+
+Print the block, write nothing:
+
+```text
+simpleharn import llama <config.yaml>
+```
+
+The YAML knob block goes to stdout. stdout carries only that YAML, with no log
+decoration, so you can pipe it. The command touches neither the config file nor
+any model row. The verb maps the launcher key set to the same-named row keys,
+drops `host` and `port` by name, and refuses junk, duplicate keys, a blank
+`model:`, and a forbidden `extra_args` word. A forbidden word names the owning
+harness mechanism.
+
+Merge the block into a live row:
+
+```text
+simpleharn import llama <config.yaml> --apply <row.yaml>
+```
+
+`--apply` merges the block into the row file in one atomic write. The target
+row must be a `llama` row. Emitted keys are replaced; stale typed llama policy
+knobs the config no longer declares are deleted. `name` and `model` are replaced
+when the config declares them and left untouched when it omits them.
+`cpu_offload` and `llama_server_exe` are
+preserved byte-verbatim: they are row-only keys the config does not carry, so
+copy those lines from the row you are replacing. `category`, `vram_gb`, `cost`,
+`load_timeout`, `launch_only_with_at_least_vram_free`, comments, unrelated row
+fields, and key order are preserved. The reply line counts the row lines that
+changed. The row file stem is the model identity; a `name` key must match the
+stem. The mapping rules and the policy filter are in `docs/reference/MODELS.md`
+(Llama engines).
+
 ## Exit behavior
 
 - A successful print or apply exits with code `0`.

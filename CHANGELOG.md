@@ -51,6 +51,15 @@ re-tagged.
   and deletes stale `xolotl_*` keys. A `vision` block without `gpu` imports
   as `gpu=false`, and a duplicate `--vision` token in `args` beside the
   block is refused.
+- `simpleharn import llama <config.yaml>` now maps a flat llama.cpp launcher
+  config to the llama row keys, drops `host` and `port`, and filters
+  `extra_args` through the llama policy record. `--apply <row.yaml>` replaces
+  the emitted keys, deletes stale typed llama policy knobs the config no
+  longer declares, keeps the row's `name` and `model` lines when the config
+  omits those keys, and preserves `cpu_offload`, `llama_server_exe`, unrelated
+  row fields, comments, and key order byte-verbatim. The emitted header guides
+  the operator to copy the row-only `cpu_offload` and `llama_server_exe` lines
+  from the old row.
 
 ### Fixed
 
