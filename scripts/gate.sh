@@ -38,11 +38,12 @@ NAMES=(
   "node scripts/check-comments.mjs -Fail"
   "node scripts/check-test-paths.mjs"
   "node scripts/check-engine-knobs.mjs"
-  "node scripts/check-tasks.mjs"
+  "node scripts/check-findings.mjs --strict"
+  "node scripts/check-tasks.mjs -Strict"
   "node scripts/check-release-sums.test.mjs"
 )
 
-EXES=(cargo cargo cargo cargo node node node node node node node node)
+EXES=(cargo cargo cargo cargo node node node node node node node node node)
 
 ARG_LINES=(
   "check --all-targets --features tray"
@@ -55,12 +56,13 @@ ARG_LINES=(
   "scripts/check-comments.mjs -Fail"
   "scripts/check-test-paths.mjs"
   "scripts/check-engine-knobs.mjs"
-  "scripts/check-tasks.mjs"
+  "scripts/check-findings.mjs --strict"
+  "scripts/check-tasks.mjs -Strict"
   "scripts/check-release-sums.test.mjs"
 )
 
-FAST_INDICES=(0 3 4 5 6 7 8 9 10 11)
-ALL_INDICES=(0 1 2 3 4 5 6 7 8 9 10 11)
+FAST_INDICES=(0 3 4 5 6 7 8 9 10 11 12)
+ALL_INDICES=(0 1 2 3 4 5 6 7 8 9 10 11 12)
 
 if [ "$FAST" -eq 1 ]; then
   INDICES=("${FAST_INDICES[@]}")

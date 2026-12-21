@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer, release-operator]
 source_of_truth_for: [gate, evidence]
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release
 ---
 
@@ -28,7 +28,8 @@ node scripts/check-instructions.mjs
 node scripts/check-comments.mjs -Fail
 node scripts/check-test-paths.mjs
 node scripts/check-engine-knobs.mjs
-node scripts/check-tasks.mjs
+node scripts/check-findings.mjs --strict
+node scripts/check-tasks.mjs -Strict
 node scripts/check-release-sums.test.mjs
 ```
 
@@ -39,8 +40,16 @@ node scripts/check-release-sums.test.mjs
 - A gate line that omits one of these commands is stale.
 - The gate must not start an engine and must not load a model.
 - The gate runs from any session, including a served session.
-- `node scripts/check-tasks.mjs` validates the private task files when the handoff
-  root is present, and skips cleanly on a public clone.
+- `node scripts/check-tasks.mjs -Strict` validates the private task files, queue rows,
+  and grandfather dispositions when the handoff root is present, and skips cleanly on
+  a public clone. The default mode skips legacy grandfather entries; `-Strict` validates
+  every task file and reports explicit debt dispositions as warnings.
+- `node scripts/check-findings.mjs --strict` validates the private handoff
+  `FINDINGS-OPEN.md` register against the default exact-ID baseline
+  `<handoff>/FINDINGS-OPEN.baseline` and skips cleanly on a public clone. Existing
+  violations on baseline IDs are grandfathered; a new ID fails. The check is local only:
+  public CI cannot read the private handoff repository, and no remote hook or branch
+  protection is claimed.
 - `node scripts/check-docs.mjs` also fails a durable doc whose `review_trigger`
   names `release` when its `last_reviewed` date predates the latest release tag.
   A tree with no tags skips the rule.
@@ -53,7 +62,8 @@ in both scripts.
 
 Tiers (operator ruling 2026-12-08): a commit inside a task carries the fast tier —
 `cargo check --all-targets --features tray`, `cargo fmt --check`, the webui DOM
-command, and every node checker in the documented order. The full cardless gate runs
+command, and every node checker in the documented order, including
+`check-findings.mjs --strict` and `check-tasks.mjs -Strict`. The full cardless gate runs
 at every batch tip and at the release commit; the tested commit of a batch is its tip,
 and one dated full-gate record at the tip covers the batch. The fast tier switch is
 `--fast` (alias `-Fast`) on `scripts/gate.sh` and `-Fast` on `scripts/gate.ps1`. An
@@ -62,6 +72,31 @@ follows `docs/process/REVIEW.md` in full. CI runs the full gate in the Windows
 gate job on pushes to `main` and on every pull request. The Linux CI job runs
 its own check, test, lint, and format steps. CI is not a tier and does not
 change.
+
+## Closure snapshot check
+
+At a clean closure checkpoint, after the HANDOFF snapshot and commits are current, run:
+
+```text
+node scripts/check-snapshot.mjs --strict
+```
+
+- This is the local closure gate step. A public clone prints SKIP and exits 0.
+- The checker validates deterministic snapshot facts: public and handoff branch/HEAD
+  facts, origin/main, unpushed/ahead counts, the public untracked allowlist, handoff tree
+  cleanliness, the closure-parent convention (HEAD, or HEAD^ only when HEAD changes
+  `HANDOFF.md`), backup mount/latest readability, and the named active task file. A dirty
+  or concurrent snapshot fails with a deterministic tree mismatch until closure commits
+  settle.
+- `--strict` also escalates operator-maintained advisory fields (gate status, live
+  services, basalt, live config, idle landings) to failures. Use default mode for
+  deterministic facts only; a strict closure pass requires those fields to be omitted
+  or verified.
+- This command is not in the dirty-tree cardless gate command list. The cardless gate
+  runs from a working tree that may hold uncommitted work, while the snapshot check
+  expects clean tree and closure-parent facts after commits. Wiring it into the gate
+  would fail every dirty in-progress run.
+- Enforcement is local. No remote hook or branch protection is claimed.
 
 ## The card gate
 
@@ -216,9 +251,28 @@ Rules:
 | Web UI DOM stub | the node command above | cardless gate |
 | Release-sums falsifier | `scripts/check-release-sums.test.mjs` | cardless gate |
 | Changelog coverage | `scripts/check-changelog-coverage.mjs` | release check and tag facts |
+| Checker falsifiers | `scripts/check-docs.test.mjs`, `scripts/check-findings.test.mjs`, `scripts/check-snapshot.test.mjs`, `scripts/check-tasks.test.mjs` | standalone, not cardless gate |
+| Changelog coverage falsifier | `scripts/check-changelog-coverage.test.mjs` | standalone, not cardless gate |
 | Card suite | operator-run package | operator-freed window only |
 
 The commands print their own counts.
+
+## Standalone checker falsifier suites
+
+These suites are not gate commands. Run them standalone when a checker changes:
+
+```text
+node scripts/check-docs.test.mjs
+node scripts/check-findings.test.mjs
+node scripts/check-snapshot.test.mjs
+node scripts/check-tasks.test.mjs
+node scripts/check-changelog-coverage.test.mjs
+```
+
+Each suite prints counted PASS/FAIL lines and exits nonzero on failure. The cardless
+gate wires the production checkers (`check-docs.mjs`, `check-findings.mjs --strict`,
+`check-tasks.mjs -Strict`) and the release-sums falsifier, not these test scripts. A
+public clone skips handoff-dependent checker work cleanly where the checker skips.
 
 ## Admission conformance (scripted witness)
 

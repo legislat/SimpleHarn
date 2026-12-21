@@ -35,9 +35,10 @@ $gate = @(
   @{ Name = 'node scripts/check-instructions.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-instructions.mjs') },
   @{ Name = 'node scripts/check-comments.mjs -Fail'; Exe = 'node'; CmdArgs = @('scripts/check-comments.mjs', '-Fail') },
   @{ Name = 'node scripts/check-test-paths.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-test-paths.mjs') },
-    @{ Name = 'node scripts/check-engine-knobs.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-engine-knobs.mjs') },
-    @{ Name = 'node scripts/check-tasks.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-tasks.mjs') },
-    @{ Name = 'node scripts/check-release-sums.test.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-release-sums.test.mjs') }
+  @{ Name = 'node scripts/check-engine-knobs.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-engine-knobs.mjs') },
+  @{ Name = 'node scripts/check-findings.mjs --strict'; Exe = 'node'; CmdArgs = @('scripts/check-findings.mjs', '--strict') },
+  @{ Name = 'node scripts/check-tasks.mjs -Strict'; Exe = 'node'; CmdArgs = @('scripts/check-tasks.mjs', '-Strict') },
+  @{ Name = 'node scripts/check-release-sums.test.mjs'; Exe = 'node'; CmdArgs = @('scripts/check-release-sums.test.mjs') }
 )
 
 function Show-Counts([string]$name, [string[]]$output) {
@@ -57,9 +58,9 @@ function Show-Counts([string]$name, [string[]]$output) {
 
 if ($fast) {
   # Fast tier: cargo check, cargo fmt --check, webui DOM, and every node checker.
-  $indices = @(0, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+  $indices = @(0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 } else {
-  $indices = 0..11
+  $indices = 0..12
 }
 
 $overallPass = $true

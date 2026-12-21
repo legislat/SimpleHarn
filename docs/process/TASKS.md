@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [task lifecycle, task schema]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 
@@ -134,27 +134,36 @@ Template rules:
 - Acceptance criteria must be falsifiable. A reviewer can disprove each one.
 - Every code fix needs a falsifier test that fails on the pre-fix code.
 - The Decisions section holds links only. Never copy ruling text.
-- Write "none" in an empty field. Do not delete the field.
+- Write "none" in an empty required field. Do not delete the field. The Status row is
+  optional: omit it when unset; if present, it must be a lifecycle enum value.
 - The Next step names one exact first action for the next session.
 
 ## Schema grandfather list
 
-`node scripts/check-tasks.mjs` validates these fields and section headings in
-every `handoff/tasks/*.md` file: the Class, Priority, Readiness, and Owner
-table rows, and the Goal, Scope, Non-goals, Acceptance criteria, Dependencies,
-Evidence, and Next step sections. The remaining template rows and sections are
-not validated. `handoff/tasks/.schema-grandfathered` names the legacy files that
-predate the schema. The default run skips exactly the listed files. The list was
-frozen on 2026-11-10 by operator ruling: the legacy files keep their historical
-field values instead of invented ones.
+`node scripts/check-tasks.mjs` validates the task-file template and queue rows in
+`handoff/tasks/` and `handoff/PENDING_CHECKLIST.md`. For a task file it checks the
+Class, Priority, Readiness, Owner, Created, Last updated, and Branch / commit table
+rows; the Goal, Scope, Non-goals, Acceptance criteria, Dependencies, Decisions,
+Progress (Done, Remaining, Failed approaches, Blockers), Files changed, Evidence, and
+Next step sections; enum values; empty fields ("none"); the optional Status lifecycle
+value (omit the row when unset; if present it must be a lifecycle enum value);
+H1/file-ID consistency; and the 150-line budget.
 
-- A new task file is never added to the list. A file that is not listed is
+`handoff/tasks/.schema-grandfathered` names legacy files that predate this schema.
+The legacy list was frozen on 2026-11-10 by operator ruling: the legacy files keep
+their historical field values. The stale entries for the 26 archived files were pruned
+on 2026-12-20: 25 files sit under `archive/2026-11-25/` and `TASK-EVIDENCE-MATRIX.md`
+sits under `archive/2026-12-08/`. The file also holds explicit `debt:<rule> <file>`
+dispositions for pre-existing schema debt; each prints WARN and is not a skip entry.
+
+- A new task file is never added to the legacy list. A file that is not listed is
   always validated, so the list cannot silently grow.
-- To remove an entry: bring the file into schema conformance, then delete its
-  line. The checker warns about a listed file that now conforms.
-- `node scripts/check-tasks.mjs -Strict` is the sweep command: it ignores the
-  list and reports every failure, which keeps the debt measurable.
-- An absent list skips nothing.
+- To remove an entry: bring the file into schema conformance, then delete its line.
+- The default run skips legacy listed files and warns about a listed file that now
+  conforms. A stale legacy entry fails.
+- `node scripts/check-tasks.mjs -Strict` ignores the legacy skip list and validates
+  every task file. Explicit debt dispositions warn in default and strict runs.
+- Queue checks run in both modes. An absent list skips nothing.
 
 ## Queue row
 
@@ -164,13 +173,33 @@ The queue index lives in `handoff/PENDING_CHECKLIST.md`. One row per task, one l
 - [ ] TASK-<ID> - P<N> - [<class>] - <readiness> - <one-line goal> - owner: <who> - file: tasks/<ID>.md
 ```
 
-The queue carries no test counts and no narratives; those live in the task file or in
-evidence. A DONE row may name one landing commit hash and one verdict token, so the row
-still points at its landing. The class and readiness fields are required on a row while
-the task is open. A row is at most 500 characters.
+A DONE row uses the compact shape:
 
-`check-tasks` checks the measurable part: the row length, at most one commit hash on a
-DONE row, and the `P<N> - [<class>]` prefix on an open row that names a task file.
+```markdown
+- [x] TASK-<ID> - DONE YYYY-MM-DD - <verdict token> - landed public|handoff <hash> - file: tasks/<ID>.md
+```
+
+The queue carries no test counts and no narratives; those live in the task file or in
+evidence. A DONE row may name one landing commit hash and one verdict token
+(PASS, FAIL, BLOCKED, ACCEPTED, RULED, DEFERRED, RETIRED, or SUPERSEDED), so the row
+still points at its landing. Use `PASS` only when gate evidence records a command that
+ran, exited 0, and printed counts (`docs/process/VERIFICATION.md`, "Result vocabulary").
+Use `ACCEPTED` or `RULED` for a task closed by acceptance or an operator ruling without
+a gate run. The class and readiness fields are required on a row while the task is open.
+A row is at most 500 characters.
+
+`check-tasks` checks the measurable part:
+
+- row length, duplicate task IDs and duplicate file pointers;
+- the open-row prefix and readiness/class consistency with the task file;
+- plain and backticked landing commit-hash counting on a DONE row (only `landed
+  public|handoff` tokens count; at most one hash; task IDs and file pointers are not
+  hashes);
+- the compact DONE grammar, which rejects count and narrative tokens;
+- DONE-row retention age on the UTC date and queue/task-file consistency;
+- a DONE queue row conflicts with task Readiness other than `ready` (`done-readiness`);
+- optional Status lifecycle consistency with the DONE/open queue state (`none` is not a
+  Status enum value; omit an unset Status row).
 
 A DONE row stays in the queue index for at most 2 days (operator rule,
 2026-11-26). Older DONE rows move to `handoff/archive/CHECKLIST_ARCHIVE.md`
