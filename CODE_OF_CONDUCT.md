@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor]
 source_of_truth_for: [code of conduct]
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-20
 review_trigger: behavior-change, release
 ---
 

@@ -4,16 +4,19 @@ owner: operator
 status: active
 audience: [contributor, agent, reviewer]
 source_of_truth_for: [contributor traps, verification pitfalls]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: release
 ---
 
 # GOTCHAS - traps that cost real time
 
-Read this before you debug a failure blind. One line per trap; the tag names
-the area (`ps`, `git`, `test`, `proc`, `ui`, `hw`, `doc`). The local-only
-layer carries the machine-specific traps; this page carries the ones a
-contributor can hit on any machine.
+Read this before you debug a failure blind. One line per trap.
+
+Tag prefix from: `[ps] [git] [test] [proc] [ui] [hw] [doc]`.
+
+The local-only layer carries the machine-specific traps; this page carries
+the ones a contributor can hit on any machine. `check-docs` rule 11 checks the
+tag list and bullet format only; trap truth stays a manual review judgment.
 
 - [test] **libtest hides the stdout of a PASSING test** - a test that prints
   a harness verdict and returns `Ok` passes; the classifier needs

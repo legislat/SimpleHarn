@@ -305,7 +305,7 @@ if ($bansError -or $personalPathPatterns.Count -eq 0) {
   Report $false ("shared machine-path ban set missing or empty: " + $bansPath +
     $(if ($bansError) { " (" + $bansError + ")" } else { "" }))
 } else {
-  $publicDocs = @('README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'AGENTS.md')
+  $publicDocs = @('README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'AGENTS.md', 'CODE_OF_CONDUCT.md')
   if (Test-Path 'docs') {
     $publicDocs += (Get-ChildItem -LiteralPath 'docs' -Recurse -Filter '*.md' |
       ForEach-Object { $_.FullName })

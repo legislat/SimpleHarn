@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent, architect]
 source_of_truth_for: [documentation routing]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: release, quarterly, new-decision
 ---
 
@@ -27,6 +27,7 @@ this file is the table of contents; other documents link to it.
 | Set up an engine to run with the harness | [docs/reference/ENGINE-RECIPES.md](reference/ENGINE-RECIPES.md) |
 | Compare an engine knob with the adapter manifest | [docs/reference/ENGINE_KNOBS.md](reference/ENGINE_KNOBS.md) |
 | Know the security policy or report a security problem | [SECURITY.md](../SECURITY.md) |
+| Know the community code of conduct | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) |
 | Operate the harness: autostart, upgrade, backup, logs | [docs/reference/OPERATIONS.md](reference/OPERATIONS.md) |
 | Recover from a down listener, stuck release, or refusal | [docs/reference/RUNBOOK.md](reference/RUNBOOK.md) |
 | Diagnose a failure case | [docs/reference/TROUBLESHOOTING.md](reference/TROUBLESHOOTING.md) |
@@ -169,6 +170,10 @@ style.
 - Archive rule: a superseded durable project document moves to
   `docs/archive/` with a status banner, never silently deleted. A superseded
   page is listed in [docs/archive/README.md](archive/README.md).
+  Archived pages under `docs/archive/` are durable candidates: `check-docs`
+  checks their front matter, links, and archive index listing. Rule 9 freshness
+  applies only when `review_trigger` names `release`; the archived convention
+  uses `review_trigger: none`, so conforming archived pages skip freshness.
   Maintenance and audit records live in the local-only layer, never in the
   public tree. `archive/` and `base-archive/` are frozen and are never read
   for current behavior.
@@ -200,5 +205,8 @@ style.
   `review_trigger` names `release` fails when its `last_reviewed` date predates
   the latest `v*` tag's date, or when that date is not a checkable
   `YYYY-MM-DD` value. A tree without git or tags skips the rule.
+- One GOTCHAS format check exists (`check-docs` rule 11): each trap bullet
+  starts with a declared tag prefix from the `tag prefix from:` line and a bold
+  title. Trap truth stays a manual review judgment.
 - Durable docs state commands and invariants, not volatile counts or file
   line numbers; dated numbers live in evidence.

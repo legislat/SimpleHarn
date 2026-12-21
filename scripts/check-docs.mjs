@@ -12,7 +12,8 @@
 //      here and by scripts/release-check.ps1 alike.
 //   4. No duplicate H1.
 //   5. Every durable doc is listed in docs/DOCS_README.md by exact path or by a
-//      link that resolves to it.
+//      link that resolves to it. An archived page under docs/archive/ is listed
+//      in docs/archive/README.md instead, as the archive rule requires.
 //   6. No literal DRAFT in a doc whose front matter status is active.
 //   7. Repo-relative paths written as inline code or plain prose resolve to
 //      existing files. Local-only paths (handoff/, ModelConf/, archive/,
@@ -30,21 +31,60 @@
 //      date. A tree without git or tags skips the rule. Frozen snapshots under
 //      docs/evidence/ carry review_trigger: on-edit and are not checked.
 //  10. Handoff snapshot budget: the handoff repo's root HANDOFF.md stays within
-//      120 lines. The root is SIMPLEHARN_HANDOFF when set, else the sibling
-//      ../SimpleHarn_handoff. An absent root (public clone, unset or missing
-//      override) skips the rule silently.
-// Not scanned: handoff/* (local), archive/ and base-archive/ (frozen). The
-// frozen pages inside docs/archive/ are not scanned either; only its README,
-// the archive index itself, is a durable checked document.
+//      120 lines. Resolution uses scripts/lib/handoff-root.mjs (PowerShell twin
+//      beside it): SIMPLEHARN_HANDOFF, then the sibling ../SimpleHarn_handoff,
+//      then the legacy <repo>/handoff. An absent root (clean public clone)
+//      skips the rule silently; a resolved root must carry HANDOFF.md.
+//  11. GOTCHAS tag and bullet format: docs/process/GOTCHAS.md and the handoff
+//      root GOTCHAS.md declare a tag prefix list on a `tag prefix from:` line.
+//      Every trap bullet starts `- [tag] ... **title**`, and every tag must be
+//      declared. Trap truth and semantic quality stay a manual review judgment.
+// Usage: node scripts/check-docs.mjs [--root <dir>]
+// Not scanned: handoff/* (local), archive/ and base-archive/ (frozen). Every
+// durable page inside docs/archive/ is scanned; docs/archive/README.md is its
+// index.
+//
+// Import its resolver from the shared module so check-docs, check-tasks and the
+// PowerShell twin never disagree on the handoff root.
 
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { handoffRoot } from "./lib/handoff-root.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(HERE, "..");
+
+function parseRoot(argv) {
+  let root = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--root") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) {
+        console.error("check-docs: --root needs a directory argument");
+        process.exit(2);
+      }
+      if (root !== null) {
+        console.error("check-docs: --root given more than once");
+        process.exit(2);
+      }
+      root = resolve(value);
+      i += 1;
+    } else if (arg === "--help") {
+      console.log("Usage: node scripts/check-docs.mjs [--root <dir>]");
+      process.exit(0);
+    } else {
+      console.error(`check-docs: unknown argument: ${arg}`);
+      process.exit(2);
+    }
+  }
+  return root ?? resolve(HERE, "..");
+}
+
+const ROOT = parseRoot(process.argv.slice(2));
 const INDEX = "docs/DOCS_README.md";
+const ARCHIVE_INDEX = "docs/archive/README.md";
 const REQUIRED_KEYS = [
   "title", "owner", "status", "audience",
   "source_of_truth_for", "last_reviewed", "review_trigger",
@@ -88,8 +128,8 @@ function listFiles(relDir) {
 
 const candidates = [
   "README.md", "AGENTS.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md",
-  "DESIGN.md", INDEX,
-  "docs/archive/README.md", "examples/README.md",
+  "CODE_OF_CONDUCT.md", "DESIGN.md", INDEX,
+  ...listFiles("docs/archive"), "examples/README.md",
   ...listFiles("docs/process"),
   ...listFiles("docs/architecture"),
   ...listFiles("docs/evidence"),
@@ -342,18 +382,80 @@ function wireAttributionVariants() {
   return list ? list[1].split("|") : null;
 }
 
+// Rule 11: GOTCHAS tag list and bullet format. The declaration line names the
+// allowed tags. Each trap bullet carries a prefix tag or tags and a bold title.
+// Trap truth and writing quality stay manual review judgments.
+const TAG_RE = /\[([a-z][a-z0-9_-]*)\]/g;
+const TAG_PREFIX_RE = /^- ((?:\[[a-z][a-z0-9_-]*\])+) /;
+const TITLE_RE = /^\*\*/;
+
+function checkGotchas(rel, entries) {
+  let declared = null;
+  let declLine = 0;
+  for (const e of entries) {
+    if (e.inFence) continue;
+    const m = e.line.match(/tag prefix from:\s*(.*)$/i);
+    if (m) {
+      const tags = [...m[1].matchAll(TAG_RE)].map((x) => x[1]);
+      if (tags.length === 0) {
+        fail(rel, e.n, "GOTCHAS tag declaration lists no tags");
+        return;
+      }
+      declared = new Set(tags);
+      declLine = e.n;
+      break;
+    }
+  }
+  if (!declared) {
+    fail(rel, 1, "GOTCHAS missing `tag prefix from:` declaration line");
+    return;
+  }
+  let traps = 0;
+  for (const e of entries) {
+    if (e.inFence || !e.line.startsWith("- ")) continue;
+    traps += 1;
+    const m = e.line.match(TAG_PREFIX_RE);
+    if (!m) {
+      if (/\[[a-z][a-z0-9_-]*\]/.test(e.line)) {
+        fail(rel, e.n, "GOTCHAS trap tag prefix is displaced or malformed (must start with - [tag])");
+      } else {
+        fail(rel, e.n, `GOTCHAS trap bullet has no tag prefix (declared at line ${declLine})`);
+      }
+      continue;
+    }
+    for (const tag of [...m[1].matchAll(TAG_RE)].map((x) => x[1])) {
+      if (!declared.has(tag)) {
+        fail(rel, e.n,
+          `GOTCHAS trap uses undeclared tag [${tag}] (declared: ${[...declared].map((t) => `[${t}]`).join(" ")})`);
+      }
+    }
+    const rest = e.line.slice(m[0].length);
+    if (!TITLE_RE.test(rest)) {
+      fail(rel, e.n, "GOTCHAS trap bullet must start with a bold **title** after the tag prefix");
+    }
+  }
+  if (traps === 0) fail(rel, 1, "GOTCHAS has no trap bullets");
+}
+
 const indexText = existsSync(join(ROOT, INDEX))
   ? readFileSync(join(ROOT, INDEX), "utf8")
   : "";
 if (indexText === "") fail(INDEX, 1, "documentation index is missing; coverage cannot be checked");
 
-// Exact index coverage: every link target in the index, resolved against the
+const archiveIndexText = existsSync(join(ROOT, ARCHIVE_INDEX))
+  ? readFileSync(join(ROOT, ARCHIVE_INDEX), "utf8")
+  : "";
+
+// Exact index coverage: every link target in an index, resolved against that
 // index file's directory. A plain full-path string in the index text also
 // counts; a bare filename no longer does (substring matching hid orphans).
-const indexResolved = new Set();
-if (indexText !== "") {
-  const indexDir = dirname(join(ROOT, INDEX));
-  for (const e of parseLines(indexText)) {
+// Plain-path matches are token-bounded, so `old.md` cannot match inside
+// `gold.md` or a longer path.
+function indexResolvedLinks(text, indexRel) {
+  const resolved = new Set();
+  if (text === "") return resolved;
+  const indexDir = dirname(join(ROOT, indexRel));
+  for (const e of parseLines(text)) {
     if (e.inFence) continue;
     const re = /\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
     let m;
@@ -364,9 +466,22 @@ if (indexText !== "") {
       if (target === "") continue;
       const abs = resolve(indexDir, target);
       const relTarget = relative(ROOT, abs).split(sep).join("/");
-      if (!relTarget.startsWith("..")) indexResolved.add(relTarget);
+      if (!relTarget.startsWith("..")) resolved.add(relTarget);
     }
   }
+  return resolved;
+}
+
+const indexResolved = indexResolvedLinks(indexText, INDEX);
+const archiveResolved = indexResolvedLinks(archiveIndexText, ARCHIVE_INDEX);
+
+// Path-token match: the token must stand alone, not sit inside a longer
+// path/filename (letter, digit, underscore, dot, hyphen, or slash neighbor).
+function pathTokenPresent(text, token) {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:^|[^A-Za-z0-9_.\\-/])${escaped}(?:$|[^A-Za-z0-9_.\\-/])`
+  ).test(text);
 }
 
 // 9. Review freshness. The latest release tag sets the since date. A tree
@@ -465,31 +580,55 @@ for (const rel of docs) {
   }
 
   // 5. Index coverage: the index lists every durable doc by exact path, by a
-  //    link that resolves to it, or by a docs-relative path string. The index
-  //    itself cannot list itself.
+  //    link that resolves to it, or by a bounded docs-relative path token. The
+  //    index itself cannot list itself. Archived pages use the archive index;
+  //    every path match is token-bounded, never a bare substring.
   if (rel !== INDEX && indexText !== "") {
-    const docsRel = rel.startsWith("docs/") ? rel.slice("docs/".length) : null;
-    const listed = indexResolved.has(rel) || indexText.includes(rel) ||
-      (docsRel !== null && indexText.includes(docsRel));
-    if (!listed) {
-      fail(rel, 1, `orphan doc: not listed in ${INDEX} by exact path or resolving link`);
+    if (rel.startsWith("docs/archive/") && rel !== ARCHIVE_INDEX) {
+      const archiveRel = rel.slice("docs/archive/".length);
+      const listed = archiveResolved.has(rel) ||
+        pathTokenPresent(archiveIndexText, rel) ||
+        pathTokenPresent(archiveIndexText, archiveRel);
+      if (!listed) {
+        fail(rel, 1,
+          `orphan archive doc: not listed in ${ARCHIVE_INDEX} by exact path or resolving link`);
+      }
+    } else {
+      const docsRel = rel.startsWith("docs/") ? rel.slice("docs/".length) : null;
+      const listed = indexResolved.has(rel) ||
+        pathTokenPresent(indexText, rel) ||
+        (docsRel !== null && pathTokenPresent(indexText, docsRel));
+      if (!listed) {
+        fail(rel, 1, `orphan doc: not listed in ${INDEX} by exact path or resolving link`);
+      }
     }
   }
+
+  // 11. GOTCHAS tag and format rules.
+  if (rel === "docs/process/GOTCHAS.md") checkGotchas(rel, entries);
 }
 
-// 10. Handoff snapshot budget. The env override wins even when it names a missing
-// path, so a public clone skips silently.
+// 10. Handoff snapshot budget and GOTCHAS format. Resolution is shared with
+// scripts/lib/handoff-root.mjs and its PowerShell twin: SIMPLEHARN_HANDOFF,
+// sibling ../SimpleHarn_handoff, then legacy <repo>/handoff. An absent root
+// (clean public clone) skips silently; a resolved root must carry HANDOFF.md.
 const HANDOFF_BUDGET = 120;
-const handoffRoot = process.env.SIMPLEHARN_HANDOFF
-  ? resolve(process.env.SIMPLEHARN_HANDOFF)
-  : join(dirname(ROOT), "SimpleHarn_handoff");
-const handoffSnapshot = join(handoffRoot, "HANDOFF.md");
-if (existsSync(handoffSnapshot)) {
-  const lines = readFileSync(handoffSnapshot, "utf8").split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  if (lines.length > HANDOFF_BUDGET) {
-    fail(handoffSnapshot, 1,
-      `handoff snapshot exceeds its ${HANDOFF_BUDGET}-line budget: ${lines.length} lines`);
+const handoffRootDir = handoffRoot(ROOT);
+if (handoffRootDir) {
+  const handoffSnapshot = join(handoffRootDir, "HANDOFF.md");
+  if (!existsSync(handoffSnapshot)) {
+    fail(handoffSnapshot, 1, "handoff root resolved but HANDOFF.md is missing");
+  } else {
+    const lines = readFileSync(handoffSnapshot, "utf8").split(/\r?\n/);
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length > HANDOFF_BUDGET) {
+      fail(handoffSnapshot, 1,
+        `handoff snapshot exceeds its ${HANDOFF_BUDGET}-line budget: ${lines.length} lines`);
+    }
+  }
+  const handoffGotchas = join(handoffRootDir, "GOTCHAS.md");
+  if (existsSync(handoffGotchas)) {
+    checkGotchas(handoffGotchas, parseLines(readFileSync(handoffGotchas, "utf8")));
   }
 }
 

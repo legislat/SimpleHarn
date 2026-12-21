@@ -51,6 +51,7 @@ try {
     "README.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
     "CHANGELOG.md",
     "DESIGN.md",
     "docs/DOCS_README.md",
@@ -76,6 +77,7 @@ try {
   $reference = @(
     "docs/reference/CONFIG.md",
     "docs/reference/MODELS.md",
+    "docs/reference/ENGINE_KNOBS.md",
     "docs/reference/API.md",
     "docs/reference/COMPATIBILITY.md",
     "docs/reference/ENGINE-RECIPES.md",
