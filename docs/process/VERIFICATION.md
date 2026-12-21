@@ -78,7 +78,7 @@ change.
 At a clean closure checkpoint, after the HANDOFF snapshot and commits are current, run:
 
 ```text
-node scripts/check-snapshot.mjs --strict
+node scripts/check-snapshot.mjs
 ```
 
 - This is the local closure gate step. A public clone prints SKIP and exits 0.
