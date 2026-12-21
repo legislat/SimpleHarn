@@ -111,6 +111,13 @@ test("the publish gate keeps no single-entry fallback", () => {
   );
 });
 
+test("the publish gate runs the packaged exe through Wine on Unix hosts", () => {
+  const text = readFileSync(publish, "utf8");
+  assert.ok(/Platform -eq 'Unix'/.test(text), "Unix platform check missing");
+  assert.ok(/Get-Command wine/.test(text), "Wine lookup missing");
+  assert.ok(/& \$wine\.Source \$exe --version/.test(text), "Wine invocation missing");
+});
+
 if (failed > 0) {
   console.log(`RELEASE SUMS TEST FAIL (${failed})`);
   process.exit(1);

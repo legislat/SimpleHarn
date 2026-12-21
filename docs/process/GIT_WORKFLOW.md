@@ -177,9 +177,10 @@ A release is a task with acceptance criteria. Run the steps in this order:
     protected port or a harness is present.
 10. Push the commits and the tag. Each push needs operator approval.
 11. Download the Windows (`simpleharn-win-x64`) and Linux (`simpleharn-linux-x64`)
-   workflow artifacts from the tag run. Render the release notes with
-   `scripts/render-release-notes.ps1`, then publish with
-   `scripts/publish-release.ps1` (the only supported publish path). The manual
+    workflow artifacts from the tag run. Render the release notes with
+    `scripts/render-release-notes.ps1`, then publish with
+    `scripts/publish-release.ps1` (the only supported publish path; on a Unix host it
+    runs the packaged Windows exe through Wine for the `--version` check). The manual
    `make-public-asset.ps1` packaging remains a fallback for a runner outage; its zip
    must still pass the wrapper. Windows builds are not byte-reproducible: the
    MSVC PE COFF timestamp and debug directory differ between two clean builds.

@@ -123,7 +123,15 @@ function Test-ZipManifest([string]$zipPath, [string]$tmpRoot) {
   [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extract)
   $exe = Join-Path $extract 'simpleharn.exe'
   if (Test-Path -LiteralPath $exe) {
-    $report = (& $exe --version 2>&1 | Out-String)
+    $wine = $null
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and $PSVersionTable.Platform -eq 'Unix') {
+      $wine = Get-Command wine -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $wine) {
+      $report = (& $wine.Source $exe --version 2>&1 | Out-String)
+    } else {
+      $report = (& $exe --version 2>&1 | Out-String)
+    }
     Report ($report -match ('(?m)^release ' + [regex]::Escape($assetVersion) + '\s*$')) `
       ("packaged exe reports release " + $assetVersion)
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'check-shipped-strings.ps1')) {
