@@ -1,0 +1,13 @@
+f59e13548aa3a315443047a4ae74c9b213d18ea9	internal: scope the tray no-console constant to Windows	no
+bf4463d6b211434a2dcdd110697d73ffa2bfa8c4	bullet: control page idle auto-unload timer	no
+1a7a3c485a41126a7da392c5787dc709dcad8185	bullet: Linux llama fit-probe resolution	no
+878166671f3960a79d7ba5955e0d02e58f2982f6	bullet: log lock contention no longer counts as a write failure	no
+844a4ca44acfba9ace3dda46cf74fced4e894b41	internal: shared import lane skeleton refactor	no
+c9439a00b4194621d65fec87a430fc921a3a5916	bullet: strata import aliases and reasoning budget	no
+e10356c92a964a461353b78ff836f9e0a976fb47	bullet: xolotl profile import lane	no
+ed734ba0ffe3c853c5eaf6497e12c2cfa37fb0ab	bullet: compact idle auto-unload controls	no
+73f4381bfb736d7cdcbfd5977be0fd93c03863e0	bullet: llama flat-YAML import lane	no
+51ff765a66cc13e2569df0fc4382d081b565698e	bullet: basalt v2 config import lane	no
+5bb82f21d79432c9e3c0f77e8331b0e1ffd37c90	bullet: Maya L1 config import envelope lane	no
+8e8042b11bf6c17e8ef47fb559b92c12632a52cb	bullet: ninfer refusal-only migration door	no
+3d97dc83906ec90002ba10bf99a95a3757327b6b	internal: cargo-doc link fixes in import and unix doc comments	no

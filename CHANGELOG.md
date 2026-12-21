@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, maintainer]
 source_of_truth_for: [release history]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: release
 ---
 
@@ -32,7 +32,11 @@ factually wrong by a later retro-edit receives an appended erratum line, forward
 naming the damage and its date. No shipped bullet is rewritten and no release is
 re-tagged.
 
-## Unreleased
+## v1.7.0 - 2026-12-21
+
+Upgrade urgency: MEDIUM for deployments on untrusted input, because the dependency
+refresh fixes raw-value advisories; LOW otherwise. The import lanes and control-page
+fixes are additive and change no admission rule.
 
 ### Added
 
@@ -118,6 +122,8 @@ re-tagged.
   replaces a yanked release.
 - The serde, serde_core, and serde_derive crates move to 1.0.230, past the
   yanked 1.0.229 release.
+
+Changed: none
 
 ## v1.6.0 - 2026-12-07
 

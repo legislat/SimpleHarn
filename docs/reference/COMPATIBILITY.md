@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [OpenAI-compatible surface scope, known-good configurations]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release
 ---
 
@@ -18,7 +18,7 @@ fields.
 Every claim here names its evidence: a test name, a source file, or the word
 "untested". A test name runs under `cargo test`. This page makes no claim of
 full OpenAI API coverage. It states the tested behavior and the gaps.
-Current release: **v1.6.0**. This page describes the current v1.6.0 build.
+Current release: **v1.7.0**. This page describes the current v1.7.0 build.
 The renamed wire values below shipped in v1.3.1. `CHANGELOG.md` owns the
 dated rename record.
 

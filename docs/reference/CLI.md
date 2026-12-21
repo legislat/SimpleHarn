@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, operator, agent]
 source_of_truth_for: [command-line verbs, exit behavior]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release
 ---
 
@@ -32,8 +32,8 @@ Autostart and the file layout live in `docs/reference/OPERATIONS.md`.
 `simpleharn --version` prints two lines and exits 0:
 
 ```text
-version 1.6.0
-release 1.6.0
+version 1.7.0
+release 1.7.0
 ```
 
 `version` is the crate semver. `release` is the exact tag embedded by the
