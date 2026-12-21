@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [architect, agent]
 source_of_truth_for: [settled and deferred decisions]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: new-decision, release
 ---
 
@@ -849,3 +849,16 @@ references still resolve. Every entry carries one status prefix:
   NINFER-01); the research plan is binding, each lane is a separate cardless task,
   and NINFER-01 first settles the §9.4 legacy-script question. | 2026-12-18 |
   operator Q&A on the 2026-12-18 pending-decision review
+- **Accepted** Card-window automation supersedes the operator-only wording
+  (operator ruling 2026-12-20): card evidence comes only from an operator-freed
+  window; no agent in a served session runs card legs. Current automatic
+  card-window runs use the private handoff repository wrapper
+  `card-window/run-card-suite.sh --go` with explicit operator trigger `card free: go`;
+  a weak Task runner (for example azurite) runs one command and reports raw
+  results, while the wrapper owns stop, run, restore, and tailnet handover.
+  Legacy `verify.ps1 -Card` keeps its historical `SE_WAVE_CARD` guard. The old
+  operator-only wording - "no agent may start harness instances, load models, or
+  execute `verify.ps1 -Card`; card evidence is produced only by the operator's
+  private wave-verification package run in an operator-spawned session" - is
+  superseded and preserved as historical in the private ledger. | 2026-12-20 |
+  operator ruling 2026-12-20

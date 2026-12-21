@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: agent
 source_of_truth_for: [binding product invariants]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-20
 review_trigger: new-decision, release
 ---
 
@@ -97,13 +97,19 @@ non-ASCII punctuation in quotes is replaced with ASCII equivalents only.
     The canonical template makes the publish argument required: "a missing
     publish argument fails the script, never borrows the host namespace".
     Consequence: the harness, manual, and container port sets stay disjoint.
-14. **The card window belongs to the handoff, never to a served session.** No
-    agent may "start harness instances, load models, or execute
-    `verify.ps1 -Card`"; card evidence is produced only by the
-    operator's private wave-verification package run in an operator-spawned session.
-    Cardless in-tree work (fmt, clippy, `cargo test`, DOM stub) stays allowed
-    because it execs no engine. Consequence: an agent whose session is served
-    by engines never touches the card.
+14. **The card window belongs to the handoff, never to a served session.** Card
+    evidence comes only from an operator-freed window. No agent in a served
+    session may start harness instances or load models; legacy
+    `verify.ps1 -Card` remains operator-gated. Current automatic card-window
+    runs use the private handoff repository wrapper
+    `card-window/run-card-suite.sh --go`; the operator trigger is explicit
+    (`card free: go`). A weak Task runner (for example azurite) runs one
+    command and reports raw results, while the wrapper owns stop, run, restore,
+    and tailnet handover. Cardless in-tree work (fmt, clippy, `cargo test`, DOM
+    stub) stays allowed because it execs no engine. Consequence: an agent whose
+    session is served by engines never touches the card; the operator-freed
+    window is the only card verdict source. Supersedes the 2026-11-02
+    operator-only wording, preserved as history in `DECISIONS.md`.
 15. **No third-party software names in code or config defaults.** The
     name-free rule: "no hardcoded third-party software names in code/config
     defaults"; documented defaults of supported engines are exempt; "never

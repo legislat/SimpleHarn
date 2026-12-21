@@ -100,9 +100,9 @@ fn live_start_token(pid: u32) -> Option<u64> {
 }
 
 /// ALL descendants of `root`, at every depth, from one `/proc` walk, bounded
-/// at [`crate::process::DESCENDANT_CAP`]. A parent cycle cannot spin the walk
-/// (visited set), the root never enters the answer, and every failure answers
-/// an empty Vec: absence is reported, never a guess.
+/// at `DESCENDANT_CAP`. A parent cycle cannot spin the walk (visited set), the
+/// root never enters the answer, and every failure answers an empty Vec:
+/// absence is reported, never a guess.
 #[must_use]
 pub fn descendant_pids_of(root: u32) -> Vec<u32> {
     use crate::process::DESCENDANT_CAP;

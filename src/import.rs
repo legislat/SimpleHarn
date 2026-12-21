@@ -3650,7 +3650,7 @@ pub fn apply_xolotl_row(profile_path: &Path, row_path: &Path) -> Result<ApplyOut
 /// - replaced or added: `engine`, `name`, `model`, and every emitted typed key,
 ///   each rewritten in place when the row already carries it, appended in field
 ///   order when it does not;
-/// - deleted: every stale typed llama key named in [`LLAMA_TYPED_KEYS`] that
+/// - deleted: every stale typed llama key named in `LLAMA_TYPED_KEYS` that
 ///   the config no longer emits (`cpu_offload` and `llama_server_exe` are
 ///   preserved; keys outside the named replace list are never collateral, and
 ///   a refused merge deletes nothing);
@@ -3717,7 +3717,7 @@ pub fn apply_basalt_row(config_path: &Path, row_path: &Path) -> Result<ApplyOutc
 /// - replaced or added: `engine`, `serve_model`, `maya_config`, the emitted
 ///   `load_timeout` floor when the row lacks a valid value, and `maya_vision`
 ///   when the config carries a `vision` object;
-/// - deleted: stale Maya-owned keys named in [`MAYA_REPLACE_KEYS`] that the
+/// - deleted: stale Maya-owned keys named in `MAYA_REPLACE_KEYS` that the
 ///   import does not emit (`maya_vision` when the config omits `vision`);
 ///   unknown keys outside that named list stay unrelated;
 /// - refused, with a named reason and no partial write: unreadable or invalid

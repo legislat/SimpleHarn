@@ -25,6 +25,13 @@ const GIT_FLAGS = [
   "-c", "log.showSignature=false",
 ];
 
+const PREP_FIXTURE = "tests/webui/fixtures/status.json";
+const BASE_FIXTURE = `{
+  "version": "1.0.0",
+  "status": {}
+}
+`;
+
 function git(dir, args) {
   try {
     return execFileSync("git", [...GIT_FLAGS, ...args], {
@@ -90,7 +97,8 @@ function fixture(options = {}) {
   write(dir, "src/app.rs", "fn main() {}\n");
   write(dir, "scripts/check-changelog-coverage.mjs", "// fixture gate marker\n");
   write(dir, "CHANGELOG.md", V0_ENTRY);
-  git(dir, ["add", "--", "Cargo.toml", "src/app.rs", "scripts/check-changelog-coverage.mjs", "CHANGELOG.md"]);
+  write(dir, PREP_FIXTURE, BASE_FIXTURE);
+  git(dir, ["add", "--", "Cargo.toml", "src/app.rs", "scripts/check-changelog-coverage.mjs", "CHANGELOG.md", PREP_FIXTURE]);
   git(dir, ["commit", "-q", "-m", "base"]);
   git(dir, ["tag", "-a", "v1.0.0", "-m", "v1.0.0"]);
 
@@ -122,8 +130,39 @@ function fixture(options = {}) {
   write(dir, "Cargo.toml", '[package]\nname = "simpleharn"\nversion = "1.0.1"\n');
   write(dir, "CHANGELOG.md", options.entry ?? RELEASE_ENTRY);
   write(dir, "docs/evidence/coverage-1.0.1.tsv", rows.join("\n") + "\n");
-  git(dir, ["add", "--", "Cargo.toml", "CHANGELOG.md", "docs/evidence/coverage-1.0.1.tsv"]);
+  const prepPaths = ["Cargo.toml", "CHANGELOG.md", "docs/evidence/coverage-1.0.1.tsv"];
+  if (options.fixturePrep === "match") {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"'));
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "wrong") {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.2"'));
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "unrelated") {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"status": {}', '"status": { "extra": true }'));
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "extra") {
+    write(
+      dir,
+      PREP_FIXTURE,
+      BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"').replace('"status": {}', '"status": { "extra": true }')
+    );
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "delete") {
+    write(
+      dir,
+      PREP_FIXTURE,
+      BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"').replace('  "status": {}\n', "")
+    );
+    prepPaths.push(PREP_FIXTURE);
+  }
+  git(dir, ["add", "--", ...prepPaths]);
   git(dir, ["commit", "-q", "-m", "prepare v1.0.1"]);
+
+  if (options.fixtureOnlyCommit) {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"'));
+    git(dir, ["add", "--", PREP_FIXTURE]);
+    git(dir, ["commit", "-q", "-m", "pin the fixture version alone"]);
+  }
 
   if (options.finalTag !== false) git(dir, ["tag", "-a", "v1.0.1", "-m", "v1.0.1"]);
   return {
@@ -399,6 +438,54 @@ try {
       assert.equal(result.status, 1, out(result));
       assert.match(out(result), /has no coverage ledger row/);
     });
+  });
+
+  test("a prep commit with the matching fixture pin is exempt", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 0, out(result));
+      assert.match(out(result), /CHANGELOG COVERAGE PASS/);
+    }, { fixturePrep: "match" });
+  });
+
+  test("a fixture-only prep commit needs a ledger row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixtureOnlyCommit: true });
+  });
+
+  test("a fixture pin that does not match the crate version needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "wrong" });
+  });
+
+  test("a fixture change without the version pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "unrelated" });
+  });
+
+  test("an unrelated fixture change beside the matching pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "extra" });
+  });
+
+  test("a deleted unrelated fixture line beside the matching pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "delete" });
   });
 
   test("a dependency-only Cargo.toml commit needs a row", () => {

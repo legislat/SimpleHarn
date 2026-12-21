@@ -64,6 +64,7 @@ try {
 
 const ROOT = opts.root;
 const WATCHED = ["src", "tests", "Cargo.toml"];
+const PREP_FIXTURE = "tests/webui/fixtures/status.json";
 const CANONICAL = new Set(["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]);
 const REQUIRED = ["Added", "Changed", "Fixed", "Security"];
 const SELF = "scripts/check-changelog-coverage.mjs";
@@ -156,12 +157,43 @@ function windowCommits(range) {
   return commits.filter((c) => c.paths.length > 0);
 }
 
+function addedDiffLines(commitHash, path) {
+  const diff = git(["show", "--format=", "--unified=0", commitHash, "--", path]);
+  return diff.split(/\r?\n/).filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+}
+
+function removedDiffLines(commitHash, path) {
+  const diff = git(["show", "--format=", "--unified=0", commitHash, "--", path]);
+  return diff.split(/\r?\n/).filter((line) => line.startsWith("-") && !line.startsWith("---"));
+}
+
 function isPrepCommit(commit, version) {
-  if (commit.paths.length !== 1 || commit.paths[0] !== "Cargo.toml") return false;
-  const diff = git(["show", "--format=", "--unified=0", commit.hash, "--", "Cargo.toml"]);
-  const wanted = new RegExp(`^\\+\\s*version\\s*=\\s*"${version.replace(/\./g, "\\.")}"\\s*$`);
-  const added = diff.split(/\r?\n/).filter((line) => line.startsWith("+") && !line.startsWith("+++"));
-  return added.length > 0 && added.every((line) => wanted.test(line));
+  const paths = commit.paths;
+  const cargoOnly = paths.length === 1 && paths[0] === "Cargo.toml";
+  const cargoAndFixture =
+    paths.length === 2 && paths.includes("Cargo.toml") && paths.includes(PREP_FIXTURE);
+  if (!cargoOnly && !cargoAndFixture) return false;
+  const wanted = new RegExp(`^\\+\\s*version\\s*=\\s*"${escapeRe(version)}"\\s*$`);
+  const cargoAdded = addedDiffLines(commit.hash, "Cargo.toml");
+  if (!(cargoAdded.length > 0 && cargoAdded.every((line) => wanted.test(line)))) return false;
+  if (cargoAndFixture) {
+    const wantedPin = new RegExp(
+      `^\\+\\s*"version"\\s*:\\s*"${escapeRe(version)}"\\s*,?\\s*$`
+    );
+    const wantedOldPin = new RegExp(`^-\\s*"version"\\s*:\\s*"[^"]+"\\s*,?\\s*$`);
+    const fixtureAdded = addedDiffLines(commit.hash, PREP_FIXTURE);
+    const fixtureRemoved = removedDiffLines(commit.hash, PREP_FIXTURE);
+    if (
+      !(
+        fixtureAdded.length > 0 &&
+        fixtureAdded.every((line) => wantedPin.test(line)) &&
+        fixtureRemoved.every((line) => wantedOldPin.test(line))
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function parseLedger(path, rel) {
