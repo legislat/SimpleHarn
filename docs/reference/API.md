@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [HTTP control API contract, error codes, memory provenance]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release
 ---
 

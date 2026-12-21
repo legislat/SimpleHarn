@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, contributor, operator]
 source_of_truth_for: [publication safety]
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-21
 review_trigger: release, quarterly
 ---
 

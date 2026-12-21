@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: agent
 source_of_truth_for: [agent behavior, routing]
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release, new-decision
 ---
 

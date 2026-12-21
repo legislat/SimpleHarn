@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, reviewer, release-operator]
 source_of_truth_for: [git, release]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release
 ---
 

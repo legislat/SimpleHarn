@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor, agent, reviewer]
 source_of_truth_for: [contributor traps, verification pitfalls]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: release
 ---
 

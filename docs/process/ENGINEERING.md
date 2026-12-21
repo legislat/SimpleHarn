@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [contributor, agent]
 source_of_truth_for: [how code is written]
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 review_trigger: behavior-change, release, quarterly
 ---
 
