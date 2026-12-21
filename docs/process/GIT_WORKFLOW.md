@@ -119,12 +119,12 @@ A release is a task with acceptance criteria. Run the steps in this order:
    check that `docs/process/VERIFICATION.md` names.
 2. Bump the `Cargo.toml` version. The version's first three segments must match the tag
    (see "Tag and version naming" below); a hotfix release keeps the crate version. The same
-   commit updates the webui fixture pin: `tests/webui/fixtures/status.json` quotes the same
-   version (the parity test compares them; `release-check.ps1` check 8 enforces it). The
-   version bump commit may carry the matching fixture pin; that change is the prep
-   exemption's only fixture change: the fixture diff may add only that pin and remove
-   only the prior version-pin line, with no other fixture line added, changed, or
-   deleted.
+   commit updates the webui fixture pins: `tests/webui/fixtures/status.json` quotes the same
+   version in its top-level `release` and `version` fields (the parity test compares them;
+   `release-check.ps1` check 8 enforces it). The version bump commit may carry the matching
+   fixture pins. That change is the prep exemption's only fixture change: the fixture diff
+   may add only the matching `release` and `version` pin lines and remove only the prior
+   pin lines, with no other fixture line added, changed, or deleted.
 3. Write the dated `CHANGELOG.md` entry. Use the Keep a Changelog structure and record
    user-visible changes only. Staging is the standing rule. Every user-visible change
    appends its bullet to `## Unreleased` in its own commit (`## [Unreleased]` is the
@@ -140,11 +140,11 @@ A release is a task with acceptance criteria. Run the steps in this order:
     commit in the window that touches `src/`, `tests/`, or `Cargo.toml`, mapped to an
     entry bullet or to an `internal:` reason. The prep commit itself needs no row when
     it changes only the `Cargo.toml` version, or only that bump plus the matching
-    `tests/webui/fixtures/status.json` version pin. A fixture-only commit, a fixture pin
-    that does not match the crate version, or any fixture change beyond the version pin
-    (including an unrelated added, changed, or deleted fixture line) needs a ledger row
-    like any other watched commit; name it in a follow-up ledger-only commit after its
-    hash exists. The ledger format and the structural rules live in
+    `release` and `version` pins in `tests/webui/fixtures/status.json`. A fixture-only
+    commit, a wrong or missing fixture `release` or `version` pin, or any fixture change
+    beyond the pin lines (including an unrelated added, changed, or deleted fixture line)
+    needs a ledger row like any other watched commit. Name it in a follow-up ledger-only
+    commit after its hash exists. The ledger format and the structural rules live in
     `docs/process/VERIFICATION.md`.
 4. Update the README release claim. It names the tag, never HEAD.
 5. Run `scripts/release-check.ps1 -Prepare` and require PASS. It checks the version, tag,

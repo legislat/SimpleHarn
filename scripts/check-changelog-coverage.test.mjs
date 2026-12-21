@@ -27,10 +27,17 @@ const GIT_FLAGS = [
 
 const PREP_FIXTURE = "tests/webui/fixtures/status.json";
 const BASE_FIXTURE = `{
-  "version": "1.0.0",
-  "status": {}
+  "status": {},
+  "release": "1.0.0",
+  "version": "1.0.0"
 }
 `;
+
+function pinFixture(source, version) {
+  return source
+    .replace(/"release": "[^"]*"/, `"release": "${version}"`)
+    .replace(/"version": "[^"]*"/, `"version": "${version}"`);
+}
 
 function git(dir, args) {
   try {
@@ -132,10 +139,23 @@ function fixture(options = {}) {
   write(dir, "docs/evidence/coverage-1.0.1.tsv", rows.join("\n") + "\n");
   const prepPaths = ["Cargo.toml", "CHANGELOG.md", "docs/evidence/coverage-1.0.1.tsv"];
   if (options.fixturePrep === "match") {
-    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"'));
+    write(dir, PREP_FIXTURE, pinFixture(BASE_FIXTURE, "1.0.1"));
     prepPaths.push(PREP_FIXTURE);
   } else if (options.fixturePrep === "wrong") {
-    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.2"'));
+    write(dir, PREP_FIXTURE, pinFixture(BASE_FIXTURE, "1.0.2"));
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "wrongRelease") {
+    write(
+      dir,
+      PREP_FIXTURE,
+      pinFixture(BASE_FIXTURE, "1.0.1").replace(/"release": "[^"]*"/, '"release": "1.0.2"')
+    );
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "missingRelease") {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace(/"version": "[^"]*"/, '"version": "1.0.1"'));
+    prepPaths.push(PREP_FIXTURE);
+  } else if (options.fixturePrep === "missingVersion") {
+    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace(/"release": "[^"]*"/, '"release": "1.0.1"'));
     prepPaths.push(PREP_FIXTURE);
   } else if (options.fixturePrep === "unrelated") {
     write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"status": {}', '"status": { "extra": true }'));
@@ -144,14 +164,14 @@ function fixture(options = {}) {
     write(
       dir,
       PREP_FIXTURE,
-      BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"').replace('"status": {}', '"status": { "extra": true }')
+      pinFixture(BASE_FIXTURE, "1.0.1").replace('"status": {}', '"status": { "extra": true }')
     );
     prepPaths.push(PREP_FIXTURE);
   } else if (options.fixturePrep === "delete") {
     write(
       dir,
       PREP_FIXTURE,
-      BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"').replace('  "status": {}\n', "")
+      pinFixture(BASE_FIXTURE, "1.0.1").replace('  "status": {},\n', "")
     );
     prepPaths.push(PREP_FIXTURE);
   }
@@ -159,7 +179,7 @@ function fixture(options = {}) {
   git(dir, ["commit", "-q", "-m", "prepare v1.0.1"]);
 
   if (options.fixtureOnlyCommit) {
-    write(dir, PREP_FIXTURE, BASE_FIXTURE.replace('"1.0.0"', '"1.0.1"'));
+    write(dir, PREP_FIXTURE, pinFixture(BASE_FIXTURE, "1.0.1"));
     git(dir, ["add", "--", PREP_FIXTURE]);
     git(dir, ["commit", "-q", "-m", "pin the fixture version alone"]);
   }
@@ -446,6 +466,46 @@ try {
       assert.equal(result.status, 0, out(result));
       assert.match(out(result), /CHANGELOG COVERAGE PASS/);
     }, { fixturePrep: "match" });
+  });
+
+  test("a Cargo-only prep commit is exempt", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 0, out(result));
+      assert.match(out(result), /CHANGELOG COVERAGE PASS/);
+    });
+  });
+
+  test("a combined prep commit with matching release and version pins is exempt", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 0, out(result));
+      assert.match(out(result), /CHANGELOG COVERAGE PASS/);
+    }, { fixturePrep: "match" });
+  });
+
+  test("a wrong release pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "wrongRelease" });
+  });
+
+  test("a missing release pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "missingRelease" });
+  });
+
+  test("a missing version pin needs a row", () => {
+    withFixture((fx) => {
+      const result = run(["--root", fx.dir]);
+      assert.equal(result.status, 1, out(result));
+      assert.match(out(result), /has no coverage ledger row/);
+    }, { fixturePrep: "missingVersion" });
   });
 
   test("a fixture-only prep commit needs a ledger row", () => {

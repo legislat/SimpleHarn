@@ -32,6 +32,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -167,6 +168,71 @@ function removedDiffLines(commitHash, path) {
   return diff.split(/\r?\n/).filter((line) => line.startsWith("-") && !line.startsWith("---"));
 }
 
+function fixtureJsonAt(commitHash, parent = false) {
+  const ref = parent ? `${commitHash}^` : commitHash;
+  const raw = git(["show", `${ref}:${PREP_FIXTURE}`], true);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function fixtureOnlyMovesPins(commit, version) {
+  const added = addedDiffLines(commit.hash, PREP_FIXTURE);
+  const removed = removedDiffLines(commit.hash, PREP_FIXTURE);
+  if (added.length === 0) return false;
+
+  const addedPin = new RegExp(
+    `^\\+\\s*"(release|version)"\\s*:\\s*"${escapeRe(version)}"\\s*,?\\s*$`
+  );
+  const removedPin = /^-\s*"(release|version)"\s*:\s*"[^"]+"\s*,?\s*$/;
+  const addedFields = [];
+  for (const line of added) {
+    const match = addedPin.exec(line);
+    if (!match) return false;
+    addedFields.push(match[1]);
+  }
+  const removedFields = [];
+  for (const line of removed) {
+    const match = removedPin.exec(line);
+    if (!match) return false;
+    removedFields.push(match[1]);
+  }
+
+  const parent = fixtureJsonAt(commit.hash, true);
+  const target = fixtureJsonAt(commit.hash, false);
+  if (!parent || !target) return false;
+  if (target.version !== version) return false;
+  if (
+    (Object.prototype.hasOwnProperty.call(parent, "release") ||
+      Object.prototype.hasOwnProperty.call(target, "release")) &&
+    target.release !== version
+  ) {
+    return false;
+  }
+
+  for (const field of ["release", "version"]) {
+    const parentHas = Object.prototype.hasOwnProperty.call(parent, field);
+    const addedCount = addedFields.filter((name) => name === field).length;
+    const removedCount = removedFields.filter((name) => name === field).length;
+    if (parentHas) {
+      if (removedCount > 1 || addedCount !== removedCount) return false;
+    } else if (removedCount !== 0 || addedCount > 1) {
+      return false;
+    }
+  }
+
+  const keys = new Set([...Object.keys(parent), ...Object.keys(target)]);
+  for (const key of keys) {
+    if (key === "release" || key === "version") continue;
+    if (!isDeepStrictEqual(parent[key], target[key])) return false;
+  }
+  return true;
+}
+
 function isPrepCommit(commit, version) {
   const paths = commit.paths;
   const cargoOnly = paths.length === 1 && paths[0] === "Cargo.toml";
@@ -176,23 +242,7 @@ function isPrepCommit(commit, version) {
   const wanted = new RegExp(`^\\+\\s*version\\s*=\\s*"${escapeRe(version)}"\\s*$`);
   const cargoAdded = addedDiffLines(commit.hash, "Cargo.toml");
   if (!(cargoAdded.length > 0 && cargoAdded.every((line) => wanted.test(line)))) return false;
-  if (cargoAndFixture) {
-    const wantedPin = new RegExp(
-      `^\\+\\s*"version"\\s*:\\s*"${escapeRe(version)}"\\s*,?\\s*$`
-    );
-    const wantedOldPin = new RegExp(`^-\\s*"version"\\s*:\\s*"[^"]+"\\s*,?\\s*$`);
-    const fixtureAdded = addedDiffLines(commit.hash, PREP_FIXTURE);
-    const fixtureRemoved = removedDiffLines(commit.hash, PREP_FIXTURE);
-    if (
-      !(
-        fixtureAdded.length > 0 &&
-        fixtureAdded.every((line) => wantedPin.test(line)) &&
-        fixtureRemoved.every((line) => wantedOldPin.test(line))
-      )
-    ) {
-      return false;
-    }
-  }
+  if (cargoAndFixture && !fixtureOnlyMovesPins(commit, version)) return false;
   return true;
 }
 
