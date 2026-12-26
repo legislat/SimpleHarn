@@ -88,6 +88,34 @@ impl CategoryId {
     }
 }
 
+/// How the harness selects the one GPU that admission samples and engines use.
+///
+/// The harness stays single-card: this mode selects one card and never pools
+/// cards, splits a model, or exposes a second-card UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuMode {
+    /// Select one card from the NVML inventory (default).
+    ///
+    /// The rule prefers a card whose total matches `vram_total_gb` within
+    /// `witness_tolerance_gb`. It then prefers a card with no active display
+    /// and no connected display. It then takes the largest card. A stable
+    /// tie-break uses the UUID, then the NVML index.
+    #[default]
+    SingleAuto,
+    /// Sample `device_index` and keep the historical index behavior.
+    SingleManual,
+}
+
+impl fmt::Display for GpuMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            GpuMode::SingleAuto => "single_auto",
+            GpuMode::SingleManual => "single_manual",
+        })
+    }
+}
+
 /// Parses `WORK | RP | AUX | EMB` case-insensitively.
 impl std::str::FromStr for CategoryId {
     type Err = String;
@@ -145,6 +173,10 @@ fn default_witness_tolerance() -> f64 {
 /// nothing samples what it always sampled.
 fn default_device_index() -> u32 {
     0
+}
+
+fn default_gpu_mode() -> GpuMode {
+    GpuMode::SingleAuto
 }
 
 fn default_greedy_min_free() -> f64 {
@@ -591,14 +623,24 @@ pub struct AppConfig {
     /// trigger, and settle accepts `baseline + tolerance`.
     #[serde(default = "default_witness_tolerance")]
     pub witness_tolerance_gb: f64,
-    /// Index of the GPU the witness samples; `0` (default) is the first card.
-    /// This key moves the witness only: engine placement stays row-owned, and
-    /// rows keep their own `--gpu` arguments. No range check here on purpose:
-    /// the driver decides which indices exist, and an index no card answers
-    /// makes every sample error instead of refusing boot (DOCTRINE item 4: an
-    /// unreadable card refuses; it never borrows another card's reading).
-    /// Serialized like [`AppConfig::ninfer_log_max_size_mib`], so the file
-    /// states the sampled index even at the default.
+    /// How the harness selects the one GPU for witness sampling and engine pinning.
+    /// `single_auto` (default) reads the NVML inventory and applies the rule in
+    /// [`GpuMode::SingleAuto`]. It falls back to [`AppConfig::device_index`] and
+    /// logs the fallback when inventory cannot answer. `single_manual` keeps the
+    /// historical [`AppConfig::device_index`] behavior. Serialized always, so the
+    /// file states the mode explicitly even at the default.
+    #[serde(default = "default_gpu_mode")]
+    pub gpu_mode: GpuMode,
+    /// Manual GPU selector and automatic-mode fallback; `0` (default) is the first
+    /// card. `single_manual` samples this index and keeps the historical behavior.
+    /// `single_auto` uses this index only when the inventory cannot answer. This
+    /// key moves the witness and the engine pin: rows keep their own placement
+    /// keys, and the scheduler pins process children to the selected card. No range
+    /// check here on purpose: the driver decides which indices exist, and an index
+    /// no card answers makes every sample error instead of refusing boot (DOCTRINE
+    /// item 4: an unreadable card refuses; it never borrows another card's
+    /// reading). Serialized like [`AppConfig::ninfer_log_max_size_mib`], so the
+    /// file states the sampled index even at the default.
     #[serde(default = "default_device_index")]
     pub device_index: u32,
     /// Launch floor applied to `cost: greedy` models that carry no explicit
@@ -742,6 +784,7 @@ impl fmt::Debug for AppConfig {
             modelconf_dir,
             settle_timeout_s,
             witness_tolerance_gb,
+            gpu_mode,
             device_index,
             greedy_launch_min_free_gb,
             expert_offload_evict_cpu_above_gb,
@@ -778,6 +821,7 @@ impl fmt::Debug for AppConfig {
             .field("modelconf_dir", modelconf_dir)
             .field("settle_timeout_s", settle_timeout_s)
             .field("witness_tolerance_gb", witness_tolerance_gb)
+            .field("gpu_mode", gpu_mode)
             .field("device_index", device_index)
             .field("greedy_launch_min_free_gb", greedy_launch_min_free_gb)
             .field(
@@ -818,6 +862,7 @@ impl Default for AppConfig {
             modelconf_dir: default_modelconf_dir(),
             settle_timeout_s: default_settle_timeout(),
             witness_tolerance_gb: default_witness_tolerance(),
+            gpu_mode: default_gpu_mode(),
             device_index: default_device_index(),
             greedy_launch_min_free_gb: default_greedy_min_free(),
             expert_offload_evict_cpu_above_gb: default_expert_offload_evict_cpu_above(),
@@ -1808,6 +1853,60 @@ mod tests {
         }
     }
 
+    /// The GPU mode: absent reads as `single_auto`, `single_manual` keeps the
+    /// `device_index` selector, unknown spellings refuse at parse time, and the
+    /// mode survives the full-config serializer. The production category patch
+    /// path can preserve an absent key; CONFIG.md states that difference.
+    /// Falsifier: drop the serde default or the field and the missing-key and
+    /// round-trip asserts fail; make the enum accept an unknown spelling and the
+    /// refusal loop fails.
+    #[test]
+    fn gpu_mode_defaults_to_single_auto_and_manual_keeps_device_index() {
+        let absent = AppConfig::parse("{}").expect("defaults parse");
+        assert_eq!(absent.gpu_mode, GpuMode::SingleAuto);
+        assert_eq!(absent.device_index, 0);
+        assert!(absent.validate().is_empty());
+
+        let manual = AppConfig::parse("{\"gpu_mode\":\"single_manual\",\"device_index\":2}")
+            .expect("manual mode parses");
+        assert_eq!(manual.gpu_mode, GpuMode::SingleManual);
+        assert_eq!(manual.device_index, 2);
+        assert!(manual.validate().is_empty());
+
+        let auto = AppConfig::parse("{\"gpu_mode\":\"single_auto\",\"device_index\":1}")
+            .expect("auto mode parses");
+        assert_eq!(auto.gpu_mode, GpuMode::SingleAuto);
+        assert_eq!(auto.device_index, 1);
+
+        for bad in ["\"single\"", "\"SINGLE_AUTO\"", "\"manual\"", "0", "null"] {
+            let outcome = AppConfig::parse(&format!("{{\"gpu_mode\": {bad}}}"));
+            assert!(outcome.is_err(), "`{bad}` is not a GPU mode: {outcome:?}");
+        }
+
+        let chosen = AppConfig {
+            gpu_mode: GpuMode::SingleManual,
+            device_index: 1,
+            ..AppConfig::default()
+        };
+        let reloaded = AppConfig::parse(&write_back_text(&chosen)).expect("persisted mode parses");
+        assert_eq!(reloaded.gpu_mode, GpuMode::SingleManual);
+        assert_eq!(reloaded.device_index, 1);
+
+        let default_text = write_back_text(&AppConfig::default());
+        let stamped: serde_json::Value =
+            serde_json::from_str(&default_text).expect("stamped json parses");
+        assert_eq!(
+            stamped["gpu_mode"],
+            serde_json::json!("single_auto"),
+            "the full-config serializer stamps the default mode, not omits it"
+        );
+        assert_eq!(
+            stamped["device_index"],
+            serde_json::json!(0),
+            "the manual selector stays serialized"
+        );
+    }
+
     /// Restart guard: which card the next boot samples must not depend on the
     /// write-back forgetting the key. Falsifier: add `skip_serializing_if` on the
     /// key and the default-stamp assert fires; break the serde default and the
@@ -1995,6 +2094,7 @@ mod tests {
             modelconf_dir: std::path::PathBuf::from("F:/modelconf"),
             settle_timeout_s: 44,
             witness_tolerance_gb: 1.5,
+            gpu_mode: GpuMode::SingleManual,
             device_index: 3,
             greedy_launch_min_free_gb: 6.5,
             expert_offload_evict_cpu_above_gb: 5.5,
@@ -2024,6 +2124,7 @@ mod tests {
             ("modelconf_dir", "F:/modelconf"),
             ("settle_timeout_s", "44"),
             ("witness_tolerance_gb", "1.5"),
+            ("gpu_mode", "SingleManual"),
             ("device_index", "3"),
             ("greedy_launch_min_free_gb", "6.5"),
             ("expert_offload_evict_cpu_above_gb", "5.5"),

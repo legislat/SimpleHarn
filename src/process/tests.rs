@@ -2958,6 +2958,48 @@ async fn a_control_command_child_carries_no_harness_environment() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The fit-probe control seam applies the harness-owned CUDA entries over the
+/// scrubbed baseline. Falsifier: drop the extra-env loop and the child sees no
+/// selected-card variables.
+#[tokio::test]
+async fn a_control_command_carries_the_harness_cuda_environment() {
+    let env = std::collections::BTreeMap::from([
+        ("CUDA_VISIBLE_DEVICES".to_string(), "GPU-fit".to_string()),
+        ("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string()),
+    ]);
+    #[cfg(unix)]
+    let (program, args) = (
+        "sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "printf '%s %s' \"$CUDA_VISIBLE_DEVICES\" \"$CUDA_DEVICE_ORDER\"".to_string(),
+        ],
+    );
+    #[cfg(windows)]
+    let (program, args) = (
+        "cmd.exe".to_string(),
+        vec![
+            "/c".to_string(),
+            "echo %CUDA_VISIBLE_DEVICES% %CUDA_DEVICE_ORDER%".to_string(),
+        ],
+    );
+    match run_control_command_timeout_with_env(&program, &args, Duration::from_secs(2), &env).await
+    {
+        ControlOutcome::Ran(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains("GPU-fit"),
+                "the child must see CUDA_VISIBLE_DEVICES: {stdout:?}"
+            );
+            assert!(
+                stdout.contains("PCI_BUS_ID"),
+                "the child must see CUDA_DEVICE_ORDER: {stdout:?}"
+            );
+        }
+        other => panic!("the environment probe child did not answer: {other:?}"),
+    }
+}
+
 /// The fit probe rides the ONE control-command family. A tool that is
 /// not there answers the terminal `Failed` class to the caller (the wrapper
 /// itself warned — a spawn failure, never a fabricated projection, and a

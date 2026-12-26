@@ -369,10 +369,152 @@ impl ActorState {
             )));
         };
         let engine_port = self.slot_engine_port(job_id);
-        adapter
+        let mut spec = adapter
             .spec(&entry, engine_port)
-            .map(|spec| (spec, entry))
-            .map_err(SchedulerError::from)
+            .map_err(SchedulerError::from)?;
+        self.pin_spec_to_selected_gpu(&mut spec, &entry)?;
+        Ok((spec, entry))
+    }
+
+    /// Pins a launch spec to the selected card before the spawn.
+    ///
+    /// Process engines receive `CUDA_VISIBLE_DEVICES` in the declared launch
+    /// environment. The value is the selected card UUID on Unix when inventory
+    /// reported one, otherwise the NVML index; Windows receives the index. Every
+    /// pinned process child also receives `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so a
+    /// numeric CUDA index follows the NVML PCI bus order. Existing adapter
+    /// environment keys stay. A Strata or Xolotl row with a nonzero placement
+    /// key that disagrees with the selected index refuses here by key name. A
+    /// matching nonzero key keeps all cards visible and receives no visibility
+    /// pin, but still receives the PCI bus device order.
+    ///
+    /// Maya's rendered config `gpu` selector is normalized to the pinned child's
+    /// visible index `0` (`0` for a scalar, `[0]` for a list), and the argv
+    /// `--config` placeholder is updated to the new content-addressed staged
+    /// name. Absence and an already-zero selector keep their bytes unchanged.
+    /// Malformed or unsupported selector shapes fail closed by naming
+    /// `maya_config.gpu`.
+    ///
+    /// Ninfer uses its container device mapping: the rendered canonical script's
+    /// `--gpus '"device=..."'` slot is rewritten to the selected physical index.
+    /// A Ninfer launch without that slot, or without a rendered script, fails
+    /// closed.
+    ///
+    /// A witness that names no card (for example the ledger-only test witness)
+    /// leaves the spec unchanged.
+    fn pin_spec_to_selected_gpu(
+        &self,
+        spec: &mut LaunchSpec,
+        entry: &ModelEntry,
+    ) -> Result<(), EngineError> {
+        let Some(selected) = self.witness.selected_gpu() else {
+            return Ok(());
+        };
+        if entry.engine == crate::ownership::NINFER_ENGINE {
+            let Some(script) = spec.script.as_mut() else {
+                return Err(EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason: "the ninfer launch carries no rendered canonical script: the harness \
+                             cannot pin the container to the selected GPU"
+                        .to_string(),
+                });
+            };
+            *script = crate::engine::ninfer::pin_gpu_device_in_script(script, selected.index)
+                .map_err(|reason| EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason,
+                })?;
+            return Ok(());
+        }
+        spec.env.insert(
+            "CUDA_DEVICE_ORDER".to_string(),
+            crate::gpu::CUDA_DEVICE_ORDER.to_string(),
+        );
+        match crate::gpu::row_placement(&entry.engine, &entry.raw, selected.index) {
+            Ok(crate::gpu::RowPlacement::KeepVisible) => {}
+            Ok(crate::gpu::RowPlacement::PinViaEnv) => {
+                let value = crate::gpu::cuda_visible_devices_value(&selected, cfg!(unix));
+                spec.env.insert("CUDA_VISIBLE_DEVICES".to_string(), value);
+            }
+            Err(reason) => {
+                return Err(EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason,
+                });
+            }
+        }
+        if entry.engine == "maya" {
+            self.pin_maya_rendered_profile(spec, entry)?;
+        }
+        Ok(())
+    }
+
+    /// Normalizes a Maya rendered profile's `gpu` selector and moves the argv
+    /// placeholder to the new content address so staging verifies the rewritten
+    /// bytes. A Maya launch without a rendered profile or a `--config` value
+    /// fails closed by naming `maya_config.gpu`.
+    fn pin_maya_rendered_profile(
+        &self,
+        spec: &mut LaunchSpec,
+        entry: &ModelEntry,
+    ) -> Result<(), EngineError> {
+        let Some(profile) = spec.rendered_profile.as_ref() else {
+            return Err(EngineError::Rejected {
+                engine: entry.engine.clone(),
+                model: entry.name.clone(),
+                reason: "maya_config.gpu cannot be normalized: the Maya launch carries no \
+                         rendered profile"
+                    .to_string(),
+            });
+        };
+        if profile.engine != "maya" {
+            return Err(EngineError::Rejected {
+                engine: entry.engine.clone(),
+                model: entry.name.clone(),
+                reason: format!(
+                    "maya_config.gpu cannot be normalized: the rendered profile tag is `{}`",
+                    profile.engine
+                ),
+            });
+        }
+        let normalized = match crate::engine::maya::normalize_pinned_gpu_selector(&profile.text) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(()),
+            Err(reason) => {
+                return Err(EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason,
+                });
+            }
+        };
+        let placeholder = crate::process::staged_profile_name(&spec.log_name, &normalized);
+        let Some(config_at) = spec.argv.iter().position(|arg| arg == "--config") else {
+            return Err(EngineError::Rejected {
+                engine: entry.engine.clone(),
+                model: entry.name.clone(),
+                reason: "maya_config.gpu cannot be normalized: the Maya argv has no --config \
+                         slot"
+                    .to_string(),
+            });
+        };
+        let Some(config_value) = spec.argv.get_mut(config_at + 1) else {
+            return Err(EngineError::Rejected {
+                engine: entry.engine.clone(),
+                model: entry.name.clone(),
+                reason: "maya_config.gpu cannot be normalized: the Maya --config slot has no \
+                         value"
+                    .to_string(),
+            });
+        };
+        *config_value = placeholder;
+        if let Some(profile) = spec.rendered_profile.as_mut() {
+            profile.text = normalized;
+        }
+        Ok(())
     }
 
     /// Re-poll window of the pre-spawn engine-port bind probe: an

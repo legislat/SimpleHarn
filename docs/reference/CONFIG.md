@@ -58,7 +58,8 @@ inert: they change nothing, warn nothing, and grant nothing.
 | `vram_reserve_gb` | `2.0` | Card GiB kept unreachable: the gate subtracts it before it compares (DOCTRINE item 4). It is also the foreign-residency allowance for a `whole` launch floor: a `whole` row counts the card as free when the witness reaches `total - reserve`, so unreclaimable foreign VRAM (the desktop, a driver) may use up to this many GiB. A workstation whose desktop holds more than the reserve keeps `whole` rows refused until the reserve is raised to cover it. |
 | `ram_reserve_gb` | `8.0` | Host GiB kept unreachable for CPU-resident loads: the RAM gate subtracts it before it compares. The RAM twin of `vram_reserve_gb` on its own resource (operator ruling 2026-11-05). The OS and the desktop need the headroom, and a refused load costs one retry. |
 | `witness_tolerance_gb` | `2.0` | Tolerance band for driver lag after a kill. A load may spawn up to this far under the gate. The band absorbs the lag between a confirmed release and the card reading catching up. It is also the settle allowance. |
-| `device_index` | `0` | The GPU the witness samples. Index `0` is the first card. The witness reads the memory figures of that card, in NVML and in the `nvidia-smi` fallback. Engine placement stays row-owned: this key never moves an engine to another card. When the index names no card, every sample fails and admission refuses; the witness never samples GPU 0 in place of the configured card. Deploy note: the key is stamped into `simpleharn.json` on every write-back. After a rollback, a build that predates this key refuses the written file (unknown fields are refused), so restore the config from a backup before you downgrade. |
+| `gpu_mode` | `single_auto` | How the harness selects the one GPU. `single_auto` reads the NVML inventory and applies the selection rule below. `single_manual` keeps the `device_index` behavior. The harness stays single-card: it does not pool cards, split a model, or show a second-card UI. Auto selection falls back to `device_index` and logs the fallback when inventory cannot answer. An existing config with `device_index` must set `gpu_mode: single_manual` to preserve the old selector. A full-config write stamps `gpu_mode`; a category default-model write-back patches only that category and can preserve an absent key. An earlier build refuses the unknown field when present, so restore a backup config before a downgrade. |
+| `device_index` | `0` | Manual GPU selector and automatic-mode fallback. Index `0` is the first card. `single_manual` samples this index. `single_auto` uses this index only when inventory cannot answer. The witness reads the memory figures of the selected card in NVML and in the `nvidia-smi` fallback. When the selected index names no card, every sample fails and admission refuses. The witness never samples GPU 0 in place of the selected card. A full-config write stamps the key; a category default-model write-back patches only that category and can preserve an absent key. If the key is present, an earlier build refuses the written file (unknown fields are refused), so restore the config from a backup before you downgrade. |
 | `greedy_launch_min_free_gb` | `4.0` | Launch floor for `cost: greedy` models without their own `launch_only_with_at_least_vram_free`. |
 | `expert_offload_evict_cpu_above_gb` | `4.0` | Host-RAM reclaim threshold for expert-offload engines (operator ruling 2026-11-06). Admitting a `cost: greedy` row on strata, basalt, or maya first drains every CPU-resident row booked above this many host GiB, largest first, through the normal confirmed release. A protected or `min_turn`-young holder is skipped and named, never a refusal. Boot refuses a negative or non-finite value. `0` disables the rule. |
 | `load_timeout_s` | `120` | Readiness deadline per load. Range 1-86400 seconds; boot refuses a value outside it. A model can override it with the `load_timeout:` yaml key. |
@@ -79,6 +80,47 @@ inert: they change nothing, warn nothing, and grant nothing.
 | `allow_mock_engine` | `false` | Test-only. When true, boot registers the mock engine adapter and warns that it is not for production. A row with `engine: mock` is refused when the grant is false. |
 | `allow_foreign_engine` | `false` | When true, boot registers the foreign engine adapter and writes a warning that the operator vouches for every `engine: foreign` row on this machine. Without the grant, a foreign row is dropped with the unknown-engine reason. See "Foreign engines" in `MODELS.md`. |
 | `prefetch_on_release` | `false` | Experimental. When true, a load that commits a release reads the weight files the incoming model's launch opens into the OS cache during the release wait, so the reload reads from cache. A llama row warms `model:` and `mmproj:`; a basalt row warms its `model:` pack; other engines open nothing these keys name and warm nothing. The warm is a pure hint: it changes no admission decision, never blocks a step, and a failed warm changes no job outcome. `DEFERRED-IDEAS.md` (section 3) owns the measurement it still waits for. |
+
+## GPU selection and pinning
+
+SimpleHarn v1.8.0 admits against one card. It does not pool cards, split a
+model, or show a second card in the UI.
+
+`gpu_mode` selects that card:
+
+- `single_auto` reads the NVML inventory. It prefers a card whose total matches
+  `vram_total_gb` within `witness_tolerance_gb`. It then prefers a card with no
+  active display and no connected display. It then takes the largest card. A
+  stable tie-break uses the UUID, then the NVML index.
+- `single_manual` samples `device_index`. This mode keeps the historical index
+  behavior.
+
+When NVML inventory cannot answer, `single_auto` uses `device_index` and logs
+the fallback. The witness samples only the selected card. It never borrows
+another card's memory reading.
+
+At launch, the harness pins process engine children to the selected card. It
+sets `CUDA_VISIBLE_DEVICES` in the launch environment. On Unix the value is the
+card UUID when inventory reports one. Otherwise the value is the NVML index. On
+Windows the value is the index. It also sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so a
+numeric CUDA index follows the NVML PCI bus order. Existing adapter environment
+variables stay.
+
+Maya's rendered config `gpu` selector is normalized to the pinned child's
+visible index `0`. A scalar becomes `0`; a list becomes `[0]`. Absence and an
+already-zero selector keep their bytes unchanged. Malformed or unsupported
+selector shapes fail closed by naming `maya_config.gpu`.
+
+A Strata or Xolotl row that declares a nonzero `strata_gpu` or `xolotl_gpu`
+keeps all cards visible when the declared index equals the selected index. The
+harness refuses the row by name when the declared index disagrees with the
+selected index. A row with the key absent or `0` uses the environment pin, so
+the selected card is visible index `0` inside the child.
+
+Ninfer uses the container device mapping. The harness rewrites the rendered
+canonical script's `--gpus '"device=..."'` slot to the selected physical NVML
+index. A rendered script without that slot fails closed. The harness builds no
+shell string from operator input.
 
 ## The `categories` key
 

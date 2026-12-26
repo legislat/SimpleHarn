@@ -339,6 +339,8 @@ async fn main() -> ExitCode {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "(none)".to_string()),
         internal_host = %config.internal_host,
+        gpu_mode = %config.gpu_mode,
+        device_index = config.device_index,
         vram_total_gb = config.vram_total_gb,
         vram_reserve_gb = config.vram_reserve_gb,
         wsl_distro = %config.wsl_distro,
@@ -362,7 +364,14 @@ async fn main() -> ExitCode {
         hold_console_after_fatal();
         return ExitCode::FAILURE;
     }
-    let witness = simpleharn::witness::NvmlWitness::new(config.device_index);
+    let witness = match config.gpu_mode {
+        config::GpuMode::SingleAuto => simpleharn::witness::NvmlWitness::new_auto(
+            config.vram_total_gb,
+            config.witness_tolerance_gb,
+            config.device_index,
+        ),
+        config::GpuMode::SingleManual => simpleharn::witness::NvmlWitness::new(config.device_index),
+    };
     let witness = Arc::new(witness);
     // First-start materialization: with no config file,
     // derive values from the real system and create the file beside the exe — the
@@ -436,10 +445,13 @@ async fn main() -> ExitCode {
             if let Some((configured, observed)) =
                 card.and_then(|card| firstrun::total_mismatch(configured, card, tolerance))
             {
+                let selected = witness.selected_gpu();
                 tracing::warn!(
                     configured,
                     observed,
                     tolerance,
+                    selected_index = ?selected.as_ref().map(|gpu| gpu.index),
+                    selected_uuid = ?selected.as_ref().and_then(|gpu| gpu.uuid.as_deref()),
                     "config vram_total_gb disagrees with the card's own reading (never auto-repaired): \
                      edit simpleharn.json if the card is right"
                 );

@@ -8,6 +8,7 @@
 
 use crate::engine::{EngineRuntime, ProbeOutcome};
 use crate::model::ModelEntry;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -138,14 +139,26 @@ impl ProbeLeg {
 /// final timeout outcome, worded for the asking leg ([`ProbeLeg`]). `Some` is
 /// the stdout to parse; `None` answers the caller's existing failure path
 /// (warn + ladder).
+fn selected_card_probe_env(witness: &dyn crate::budget::VramWitness) -> BTreeMap<String, String> {
+    witness
+        .selected_gpu()
+        .map_or_else(BTreeMap::new, |selected| {
+            crate::gpu::cuda_pin_env(&selected)
+        })
+}
+
 async fn run_probe_with_retry(
     runtime: &Arc<dyn EngineRuntime>,
     program: &Path,
     args: &[String],
     timeout: Duration,
+    env: &BTreeMap<String, String>,
     leg: ProbeLeg,
 ) -> Option<String> {
-    match runtime.run_probe_command(program, args, timeout).await {
+    match runtime
+        .run_probe_command_with_env(program, args, timeout, env)
+        .await
+    {
         ProbeOutcome::Answered(stdout) => Some(stdout),
         ProbeOutcome::Failed => None,
         ProbeOutcome::TimedOut => {
@@ -155,7 +168,10 @@ async fn run_probe_with_retry(
                 timeout_s = timeout.as_secs(),
                 "fit probe timed out; retrying the probe once"
             );
-            match runtime.run_probe_command(program, args, timeout).await {
+            match runtime
+                .run_probe_command_with_env(program, args, timeout, env)
+                .await
+            {
                 ProbeOutcome::Answered(stdout) => Some(stdout),
                 ProbeOutcome::Failed => None,
                 ProbeOutcome::TimedOut => {
@@ -179,6 +195,7 @@ pub(super) async fn run_fit_version_leg(
     tx: &mpsc::UnboundedSender<ActorMsg>,
     gen: u64,
     tool: &FitToolPlan,
+    env: &BTreeMap<String, String>,
 ) -> bool {
     // Absence is checked and NAMED here (off the actor, immediately before the
     // first probe), never guessed past: a missing calculator is one warn and
@@ -210,6 +227,7 @@ pub(super) async fn run_fit_version_leg(
         &tool.program,
         &crate::engine::fit::version_args(),
         tool.constants.probe_timeout,
+        env,
         ProbeLeg::Version,
     )
     .await;
@@ -231,12 +249,14 @@ pub(super) async fn run_fit_row_leg(
     runtime: &Arc<dyn EngineRuntime>,
     tool: &FitToolPlan,
     row: &FitRowPlan,
+    env: &BTreeMap<String, String>,
 ) -> Result<(f64, Option<crate::model::FileFingerprint>), String> {
     match run_probe_with_retry(
         runtime,
         &tool.program,
         &row.args,
         tool.constants.probe_timeout,
+        env,
         ProbeLeg::Row,
     )
     .await
@@ -324,6 +344,7 @@ impl ActorState {
         let gen = self.fit_gen();
         let epoch = Arc::clone(&self.fit_epoch);
         let runtime = Arc::clone(&self.runtime);
+        let witness = Arc::clone(&self.witness);
         let tx = self.tx.clone();
         handle.spawn(async move {
             // Deferred, serial, cancellable-at-the-row-boundary: a projection
@@ -333,18 +354,19 @@ impl ActorState {
             // own epoch guard. A group whose version leg fails skips only its
             // own rows: another tool's calculator can still answer.
             tokio::time::sleep(FIT_WARM_DELAY).await;
+            let probe_env = selected_card_probe_env(witness.as_ref());
             for tool in plan.tools.iter() {
                 if epoch.load(Ordering::Relaxed) != gen || tx.is_closed() {
                     return;
                 }
-                if !run_fit_version_leg(&runtime, &tx, gen, tool).await {
+                if !run_fit_version_leg(&runtime, &tx, gen, tool, &probe_env).await {
                     continue;
                 }
                 for row in tool.rows.iter() {
                     if epoch.load(Ordering::Relaxed) != gen || tx.is_closed() {
                         return;
                     }
-                    let outcome = run_fit_row_leg(&runtime, tool, row).await;
+                    let outcome = run_fit_row_leg(&runtime, tool, row, &probe_env).await;
                     let _ = tx.send(ActorMsg::FitRowDone {
                         gen,
                         program: tool.program.clone(),
@@ -503,10 +525,12 @@ impl ActorState {
             {
                 let gen = self.fit_gen();
                 let runtime = Arc::clone(&self.runtime);
+                let witness = Arc::clone(&self.witness);
                 let tx = self.tx.clone();
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
-                        run_fit_version_leg(&runtime, &tx, gen, &tool).await;
+                        let probe_env = selected_card_probe_env(witness.as_ref());
+                        run_fit_version_leg(&runtime, &tx, gen, &tool, &probe_env).await;
                     });
                 }
             }
@@ -526,15 +550,17 @@ impl ActorState {
         };
         let gen = self.fit_gen();
         let runtime = Arc::clone(&self.runtime);
+        let witness = Arc::clone(&self.witness);
         let tx = self.tx.clone();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
         handle.spawn(async move {
-            if !run_fit_version_leg(&runtime, &tx, gen, &tool).await {
+            let probe_env = selected_card_probe_env(witness.as_ref());
+            if !run_fit_version_leg(&runtime, &tx, gen, &tool, &probe_env).await {
                 return;
             }
-            let outcome = run_fit_row_leg(&runtime, &tool, &row).await;
+            let outcome = run_fit_row_leg(&runtime, &tool, &row, &probe_env).await;
             let _ = tx.send(ActorMsg::FitRowDone {
                 gen,
                 program: tool.program,

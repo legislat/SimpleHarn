@@ -17,6 +17,7 @@ pub mod catalog;
 pub mod config;
 pub mod custody;
 pub mod engine;
+pub mod gpu;
 pub mod import;
 pub mod listeners;
 pub mod model;

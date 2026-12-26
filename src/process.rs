@@ -78,7 +78,9 @@ use container::{
     published_elsewhere_evidence, reap_action, reap_container, reclaim_plan, release_ready,
     should_reap, stranded_plan, strata_custody_path, table_verdict, ReapAction, TableVerdict,
 };
-use control::{engine_child_env, run_control_command, run_control_command_timeout, ControlOutcome};
+use control::{
+    engine_child_env, run_control_command, run_control_command_timeout_with_env, ControlOutcome,
+};
 use logs::prune_model_logs;
 use staging::{
     rewrite_config_slot, rewrite_script_slot, stage_rendered_profile, stage_script,
@@ -1245,6 +1247,17 @@ impl EngineRuntime for ProcessRuntime {
         args: &[String],
         timeout: Duration,
     ) -> crate::engine::ProbeOutcome {
+        self.run_probe_command_with_env(program, args, timeout, &std::collections::BTreeMap::new())
+            .await
+    }
+
+    async fn run_probe_command_with_env(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        timeout: Duration,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> crate::engine::ProbeOutcome {
         // The fit probes ride the ONE control-command builder — hidden,
         // kill-on-drop, scrubbed to the OS baseline — never an engine spawn:
         // no ticket, no port, nothing registered. The attempt class answers
@@ -1253,7 +1266,9 @@ impl EngineRuntime for ProcessRuntime {
         // once); a timeout stays silent at this seam — the scheduler owns the
         // timeout log because it owns the retry and knows the final outcome.
         // There is never an invented number.
-        match run_control_command_timeout(&program.to_string_lossy(), args, timeout).await {
+        match run_control_command_timeout_with_env(&program.to_string_lossy(), args, timeout, env)
+            .await
+        {
             ControlOutcome::Ran(output) if output.status.success() => {
                 crate::engine::ProbeOutcome::Answered(
                     String::from_utf8_lossy(&output.stdout).into_owned(),

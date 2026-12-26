@@ -32,6 +32,12 @@ factually wrong by a later retro-edit receives an appended erratum line, forward
 naming the damage and its date. No shipped bullet is rewritten and no release is
 re-tagged.
 
+## Unreleased
+
+### Added
+
+- `gpu_mode` selects one card for witness sampling and engine pinning. `single_auto` is the default and `single_manual` keeps `device_index`. Auto selection prefers the configured total, then the inactive display card, then the largest card, with a stable tie-break. Process engine children receive the selected card in `CUDA_VISIBLE_DEVICES` and `CUDA_DEVICE_ORDER=PCI_BUS_ID`. Maya's staged config `gpu` selector is normalized to the pinned child's visible index `0`, and Ninfer rewrites its container device mapping to the selected physical index. The scope stays single-card: no pooling, no split model, and no second-card UI. Existing configs with `device_index` must set `gpu_mode: single_manual` to preserve the old selector.
+
 ## v1.7.0 - 2026-12-21
 
 Upgrade urgency: MEDIUM for deployments on untrusted input, because the dependency

@@ -12,7 +12,7 @@
 use crate::budget::{attribution_from_processes, parse_smi_sample, MemorySample, VramWitness};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long a sample stays fresh: status polls every 2 s must not spawn a process
@@ -25,6 +25,21 @@ const SAMPLE_TTL: Duration = Duration::from_secs(2);
 const FAILURE_TTL: Duration = Duration::from_secs(1);
 /// Timeout for one `nvidia-smi` invocation.
 const SMI_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How this witness names the card it samples.
+enum SelectionMode {
+    /// Sample the configured NVML index without inventory metadata.
+    Manual { device_index: u32 },
+    /// Select one card from inventory, with the legacy index as the fallback.
+    Auto {
+        configured_total_gb: f64,
+        tolerance_gb: f64,
+        fallback_device_index: u32,
+    },
+}
+
+/// A scripted or injected inventory probe for tests and alternative hosts.
+type InventoryProbe = Arc<dyn Fn() -> Result<Vec<crate::gpu::GpuCard>, String> + Send + Sync>;
 
 /// NVML-first witness with `nvidia-smi` fallback, a TTL cache for successes *and*
 /// failures, and a refill lock so concurrent callers share one sampling round.
@@ -42,11 +57,17 @@ const SMI_TIMEOUT: Duration = Duration::from_secs(5);
 /// remembered, not retried — the `nvidia-smi` fallback arms exactly as when init
 /// failed eagerly.
 pub struct NvmlWitness {
-    /// The GPU this witness samples: the `device_index` config key. Both legs
-    /// read the same card — the NVML leg by index, the `nvidia-smi` leg with
+    /// Manual index, or automatic selection with its configured total and
+    /// tolerance. Automatic selection resolves once and caches the result.
+    mode: SelectionMode,
+    /// The resolved card, cached after the first selection question. Both legs
+    /// read this card — the NVML leg by index, the `nvidia-smi` leg with
     /// `-i <index>`. An index no card answers makes every sample error; the
     /// witness never borrows another card's reading (DOCTRINE item 4).
-    device_index: u32,
+    selection: OnceLock<crate::gpu::SelectedGpu>,
+    /// Optional inventory injection for tests and hosts without NVML. Production
+    /// uses the witness's own lazy NVML handle.
+    inventory: Option<InventoryProbe>,
     nvml: OnceLock<Option<nvml_wrapper::Nvml>>,
     cache: Mutex<Option<(Instant, MemorySample)>>,
     failure: Mutex<Option<(Instant, String)>>,
@@ -64,18 +85,66 @@ pub struct NvmlWitness {
 }
 
 impl NvmlWitness {
-    /// Creates the witness for the configured `device_index` without touching the
-    /// driver: allocation-cheap and bind-safe. NVML init failure is not an error —
-    /// the fallback arms, on the first [`VramWitness::sample`], never on the boot
-    /// thread. The index is deliberately not checked here: device existence is
-    /// driver state, and `new()` must stay boot-cheap; an index no card answers
-    /// makes every sample error (fail closed) exactly like a dead driver, so a
-    /// mistyped value refuses admission instead of wedging boot. There is no
-    /// `Default` impl: a defaulted witness would silently sample GPU 0 on a
-    /// machine whose config names another card.
+    /// Creates the manual-mode witness for the configured `device_index` without
+    /// touching the driver: allocation-cheap and bind-safe. NVML init failure is
+    /// not an error — the fallback arms, on the first [`VramWitness::sample`],
+    /// never on the boot thread. The index is deliberately not checked here:
+    /// device existence is driver state, and `new()` must stay boot-cheap; an
+    /// index no card answers makes every sample error (fail closed) exactly like
+    /// a dead driver, so a mistyped value refuses admission instead of wedging
+    /// boot. There is no `Default` impl: a defaulted witness would silently sample
+    /// GPU 0 on a machine whose config names another card.
     pub fn new(device_index: u32) -> Self {
+        Self::with_mode(SelectionMode::Manual { device_index }, None)
+    }
+
+    /// Creates the automatic-mode witness with the configured total, tolerance,
+    /// and legacy fallback index.
+    ///
+    /// The constructor never touches the driver. The first selection question or
+    /// sample resolves the NVML inventory once and caches the selected card. When
+    /// inventory cannot answer, the witness logs the fallback and uses
+    /// `fallback_device_index`.
+    pub fn new_auto(
+        configured_total_gb: f64,
+        tolerance_gb: f64,
+        fallback_device_index: u32,
+    ) -> Self {
+        Self::with_mode(
+            SelectionMode::Auto {
+                configured_total_gb,
+                tolerance_gb,
+                fallback_device_index,
+            },
+            None,
+        )
+    }
+
+    /// Creates an automatic-mode witness with an injected inventory probe.
+    ///
+    /// This seam lets tests exercise selection and fallback without a driver.
+    /// Production uses [`Self::new_auto`], which reads NVML lazily.
+    pub fn new_auto_with_inventory(
+        configured_total_gb: f64,
+        tolerance_gb: f64,
+        fallback_device_index: u32,
+        inventory: impl Fn() -> Result<Vec<crate::gpu::GpuCard>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_mode(
+            SelectionMode::Auto {
+                configured_total_gb,
+                tolerance_gb,
+                fallback_device_index,
+            },
+            Some(Arc::new(inventory)),
+        )
+    }
+
+    fn with_mode(mode: SelectionMode, inventory: Option<InventoryProbe>) -> Self {
         NvmlWitness {
-            device_index,
+            mode,
+            selection: OnceLock::new(),
+            inventory,
             nvml: OnceLock::new(),
             cache: Mutex::new(None),
             failure: Mutex::new(None),
@@ -83,6 +152,71 @@ impl NvmlWitness {
             fell_back: Mutex::new(false),
             fallback_warned: AtomicBool::new(false),
         }
+    }
+
+    /// Resolves the selected card once and caches it.
+    ///
+    /// Manual mode names the configured index without a driver call. Automatic
+    /// mode reads inventory from the injected probe or the witness's lazy NVML
+    /// handle. Inventory failure or an empty inventory logs one fallback warning
+    /// and returns the legacy index.
+    fn resolve_selection(&self) -> crate::gpu::SelectedGpu {
+        self.selection
+            .get_or_init(|| match &self.mode {
+                SelectionMode::Manual { device_index } => {
+                    crate::gpu::SelectedGpu::from_index(*device_index)
+                }
+                SelectionMode::Auto {
+                    configured_total_gb,
+                    tolerance_gb,
+                    fallback_device_index,
+                } => {
+                    let inventory = match &self.inventory {
+                        Some(probe) => probe(),
+                        None => match self.nvml() {
+                            Some(nvml) => crate::gpu::probe_nvml(nvml),
+                            None => Err("NVML unavailable".to_string()),
+                        },
+                    };
+                    match inventory {
+                        Ok(cards) if !cards.is_empty() => {
+                            let selected = crate::gpu::select_gpu(
+                                &cards,
+                                *configured_total_gb,
+                                *tolerance_gb,
+                                *fallback_device_index,
+                            );
+                            tracing::info!(
+                                index = selected.index,
+                                uuid = ?selected.uuid,
+                                pci_bus_id = ?selected.pci_bus_id,
+                                name = ?selected.name,
+                                total_gib = ?selected.total_gib,
+                                "single_auto selected a GPU card"
+                            );
+                            selected
+                        }
+                        Ok(_) => {
+                            tracing::warn!(
+                                fallback_index = *fallback_device_index,
+                                "GPU inventory reported no cards; single_auto falls back to the \
+                                 legacy device_index"
+                            );
+                            crate::gpu::SelectedGpu::fallback(*fallback_device_index)
+                        }
+                        Err(reason) => {
+                            tracing::warn!(
+                                fallback_index = *fallback_device_index,
+                                reason = %reason,
+                                "GPU inventory unavailable; single_auto falls back to the legacy \
+                                 device_index"
+                            );
+                            crate::gpu::SelectedGpu::fallback(*fallback_device_index)
+                        }
+                    }
+                }
+            })
+            .clone()
     }
 
     /// The lazy `Nvml::init()`, paid once on first use. The match and the
@@ -121,14 +255,15 @@ impl NvmlWitness {
     }
 
     fn sample_nvml(&self) -> Result<MemorySample, String> {
+        let selected = self.resolve_selection();
         let nvml = self.nvml().ok_or("nvml not initialized")?;
         let device_count = match nvml.device_count() {
             Ok(count) => count,
             Err(error) => return Err(format!("device_count: {error}")),
         };
-        check_device_selection(self.device_index, device_count)?;
+        check_device_selection(selected.index, device_count)?;
         let device = nvml
-            .device_by_index(self.device_index)
+            .device_by_index(selected.index)
             .map_err(|e| format!("device_by_index: {e}"))?;
         let info = device
             .memory_info()
@@ -165,10 +300,9 @@ impl NvmlWitness {
     }
 
     async fn sample_smi(&self) -> Result<MemorySample, String> {
-        let gpu = smi(&smi_gpu_query_args(self.device_index)).await?;
-        let apps = smi(&smi_apps_query_args(self.device_index))
-            .await
-            .unwrap_or_default();
+        let index = self.resolve_selection().index;
+        let gpu = smi(&smi_gpu_query_args(index)).await?;
+        let apps = smi(&smi_apps_query_args(index)).await.unwrap_or_default();
         if !self.fallback_warned.swap(true, Ordering::Relaxed) {
             tracing::warn!("witness serving from nvidia-smi fallback (NVML absent)");
         }
@@ -215,6 +349,10 @@ impl VramWitness for NvmlWitness {
             *self.fell_back.lock().expect("witness lock"),
         )
         .to_string()
+    }
+
+    fn selected_gpu(&self) -> Option<crate::gpu::SelectedGpu> {
+        Some(self.resolve_selection())
     }
 
     async fn sample(&self) -> Result<MemorySample, String> {
@@ -550,6 +688,120 @@ mod tests {
         assert!(
             !witness.nvml_initialized_for_test(),
             "the witness constructor must not run Nvml::init()"
+        );
+    }
+
+    /// Manual mode names the configured index without touching NVML. The
+    /// selected card has no inventory metadata, so the scheduler falls back to
+    /// the index for the environment pin. Falsifier: make `selected_gpu` probe
+    /// the driver or ignore the configured index and this pin fails.
+    #[test]
+    fn manual_selected_gpu_names_the_configured_index_without_a_driver() {
+        let witness = NvmlWitness::new(3);
+        let selected = witness
+            .selected_gpu()
+            .expect("manual NVML witness names its configured card");
+        assert_eq!(selected.index, 3);
+        assert!(selected.uuid.is_none());
+        assert!(!selected.fallback);
+        assert!(
+            !witness.nvml_initialized_for_test(),
+            "manual selection must stay bind-cheap and lazy"
+        );
+        assert_eq!(witness.selected_gpu().expect("cached selection").index, 3);
+    }
+
+    /// Automatic mode resolves inventory lazily and caches the chosen card.
+    /// The fake inventory proves the selection rule reaches the witness without
+    /// a driver. Falsifier: resolve on construction or on every call and the
+    /// call count or the NVML-init assert fails.
+    #[test]
+    fn auto_selected_gpu_uses_inventory_and_caches_the_card() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let cards = vec![
+            crate::gpu::GpuCard {
+                index: 0,
+                uuid: "GPU-display".to_string(),
+                pci_bus_id: "0000:01:00.0".to_string(),
+                name: "display card".to_string(),
+                total_gib: 12.0,
+                display_active: Some(true),
+                display_connected: Some(true),
+            },
+            crate::gpu::GpuCard {
+                index: 1,
+                uuid: "GPU-compute".to_string(),
+                pci_bus_id: "0000:02:00.0".to_string(),
+                name: "compute card".to_string(),
+                total_gib: 72.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+        ];
+        let witness = NvmlWitness::new_auto_with_inventory(72.0, 2.0, 0, move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(cards.clone())
+        });
+        assert!(
+            !witness.nvml_initialized_for_test(),
+            "auto constructor must not touch NVML"
+        );
+        let selected = witness
+            .selected_gpu()
+            .expect("auto NVML witness names its selected card");
+        assert_eq!(selected.index, 1);
+        assert_eq!(selected.uuid.as_deref(), Some("GPU-compute"));
+        assert_eq!(selected.pci_bus_id.as_deref(), Some("0000:02:00.0"));
+        assert_eq!(selected.total_gib, Some(72.0));
+        assert!(!selected.fallback);
+        assert_eq!(
+            witness.selected_gpu().expect("cached selection"),
+            selected,
+            "the second question returns the cached card"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "selection resolves once"
+        );
+        assert!(
+            !witness.nvml_initialized_for_test(),
+            "injected inventory never initializes NVML"
+        );
+    }
+
+    /// Automatic mode falls back to the legacy index when inventory cannot
+    /// answer, reports the fallback, and logs it once. Falsifier: panic or sample
+    /// GPU 0 on an inventory failure, or resolve on every call and the call count
+    /// fails.
+    #[test]
+    fn auto_selection_falls_back_to_the_legacy_index_when_inventory_fails() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let witness = NvmlWitness::new_auto_with_inventory(72.0, 2.0, 4, move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("scripted inventory outage".to_string())
+        });
+        let selected = witness
+            .selected_gpu()
+            .expect("fallback still names the legacy index");
+        assert_eq!(selected.index, 4);
+        assert!(selected.uuid.is_none());
+        assert!(selected.fallback);
+        assert_eq!(witness.selected_gpu().expect("cached fallback").index, 4);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the fallback resolves once"
+        );
+        assert!(
+            !witness.nvml_initialized_for_test(),
+            "injected inventory never initializes NVML"
         );
     }
 

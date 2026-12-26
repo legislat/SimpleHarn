@@ -623,6 +623,16 @@ pub trait VramWitness: Send + Sync {
     fn ledger_only(&self) -> bool {
         false
     }
+
+    /// The GPU card this witness selected, if it can name one.
+    ///
+    /// The default returns `None` for witnesses that do not sample a card. The
+    /// scheduler uses this answer to pin engine children. A real NVML witness
+    /// resolves the card lazily and caches it, so this call can report the
+    /// legacy fallback index before the first sample.
+    fn selected_gpu(&self) -> Option<crate::gpu::SelectedGpu> {
+        None
+    }
 }
 
 /// The only witness for which the **ledger is authoritative**: it never answers, and

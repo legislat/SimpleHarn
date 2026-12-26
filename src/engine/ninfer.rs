@@ -991,6 +991,62 @@ fn render_canonical(params: &NinferParams) -> Result<String, EngineError> {
     Ok(script)
 }
 
+/// Rewrites the rendered canonical script's `--gpus '"device=..."'` slot to the
+/// selected physical NVML index.
+///
+/// The helper is pure: it inserts only the decimal index into the existing slot
+/// and never builds a shell string from operator input. A missing slot, a missing
+/// closing quote, or more than one slot fails closed.
+///
+/// # Errors
+///
+/// Returns a refusal sentence when the rendered script does not carry exactly one
+/// complete device slot.
+pub(crate) fn pin_gpu_device_in_script(
+    script: &str,
+    physical_index: u32,
+) -> Result<String, String> {
+    const SLOT_OPEN: &str = "--gpus '\"device=";
+    const SLOT_CLOSE: &str = "\"'";
+    let mut slots = script.match_indices(SLOT_OPEN);
+    let Some((start, _)) = slots.next() else {
+        return Err(
+            "the rendered canonical ninfer script has no `--gpus '\"device=...\"'` slot: \
+             the harness refuses the launch rather than leaving the container unmapped"
+                .to_string(),
+        );
+    };
+    if slots.next().is_some() {
+        return Err(
+            "the rendered canonical ninfer script carries more than one `--gpus` device slot: \
+             the harness refuses the ambiguous mapping"
+                .to_string(),
+        );
+    }
+    let value_start = start + SLOT_OPEN.len();
+    let line_end = script[value_start..]
+        .find('\n')
+        .map_or(script.len(), |offset| value_start + offset);
+    let Some(close_offset) = script[value_start..line_end].find(SLOT_CLOSE) else {
+        return Err(
+            "the rendered canonical ninfer script's `--gpus` device slot has no closing quote: \
+             the harness refuses the malformed mapping"
+                .to_string(),
+        );
+    };
+    let value_end = value_start + close_offset;
+    tracing::debug!(
+        physical_index,
+        previous = %script[value_start..value_end],
+        "pinning ninfer --gpus device slot"
+    );
+    let mut rewritten = String::with_capacity(script.len());
+    rewritten.push_str(&script[..value_start]);
+    rewritten.push_str(&physical_index.to_string());
+    rewritten.push_str(&script[value_end..]);
+    Ok(rewritten)
+}
+
 /// The one migration sentence for the removed legacy `ninfer_autostart` launch
 /// path (the legacy-removal ruling). Every naming of the four required
 /// template keys lives here, so the scan and the adapter answer identically
@@ -1961,6 +2017,52 @@ mod tests {
             "argv names the bytes that will be staged"
         );
         assert_eq!(spec.container.as_deref(), Some("ninfer-x"));
+    }
+
+    /// The Ninfer pin rewrites the rendered canonical script's device slot to the
+    /// selected physical index. A missing or ambiguous slot fails closed. The
+    /// helper is pure, so no driver or container is needed. Falsifier: leave the
+    /// slot at the row's selector or accept a script without the slot and this
+    /// pin fails.
+    #[test]
+    fn pinning_rewrites_the_rendered_canonical_device_slot_and_refuses_a_missing_slot() {
+        let mut pairs = template_pairs();
+        pairs.push(("ninfer_gpu_device", "0,1"));
+        let spec = NinferAdapter::new("Ubuntu", "ops")
+            .spec(&entry(&pairs), 18109)
+            .expect("template spec renders");
+        let script = spec.script.expect("template mode renders a script");
+        assert!(
+            script.contains("--gpus '\"device=0,1\"'"),
+            "the row selector rides the canonical slot before the pin: {script}"
+        );
+        let pinned = pin_gpu_device_in_script(&script, 2).expect("canonical slot is present");
+        assert!(
+            pinned.contains("--gpus '\"device=2\"'"),
+            "the selected physical index replaces the row selector: {pinned}"
+        );
+        assert!(
+            !pinned.contains("--gpus '\"device=0,1\"'"),
+            "the old selector must not remain: {pinned}"
+        );
+        assert!(
+            pinned.contains("docker run -d --name \"$NAME\""),
+            "the rewrite keeps the rest of the rendered script: {pinned}"
+        );
+
+        let missing = pin_gpu_device_in_script("#!/usr/bin/env bash\ndocker run -d image\n", 2)
+            .expect_err("a script without the slot must fail closed");
+        assert!(missing.contains("--gpus"), "{missing}");
+
+        let malformed = "docker run --gpus '\"device=0' \\\ndocker run image\n";
+        let reason = pin_gpu_device_in_script(malformed, 2)
+            .expect_err("a slot without its closing quote must fail closed");
+        assert!(reason.contains("closing quote"), "{reason}");
+
+        let duplicate = format!("{script}\n{script}");
+        let reason = pin_gpu_device_in_script(&duplicate, 2)
+            .expect_err("more than one slot must fail closed");
+        assert!(reason.contains("more than one"), "{reason}");
     }
 
     /// The ninfer container log rotation is a config knob that reaches the rendered

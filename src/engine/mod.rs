@@ -571,6 +571,24 @@ pub trait EngineRuntime: Send + Sync {
         ProbeOutcome::Failed
     }
 
+    /// Fit seam with harness-owned environment additions over the scrubbed
+    /// control baseline.
+    ///
+    /// The scheduler passes the selected-card CUDA variables here, so a fit
+    /// calculator projects the card the witness samples. The default forwards
+    /// to [`Self::run_probe_command`] and ignores `env`, so mocks and scripted
+    /// test runtimes stay inert.
+    async fn run_probe_command_with_env(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        timeout: std::time::Duration,
+        env: &BTreeMap<String, String>,
+    ) -> ProbeOutcome {
+        let _ = env;
+        self.run_probe_command(program, args, timeout).await
+    }
+
     /// The engine's own snapshot as JSON
     /// (`GET http://127.0.0.1:{port}{path}`): a generic loopback read with the
     /// runtime's short timeout and no engine knowledge — the per-engine parse

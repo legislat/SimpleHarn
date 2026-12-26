@@ -291,10 +291,78 @@ fn check_gpu(
     Ok(())
 }
 
+/// Normalizes Maya's rendered config `gpu` selector to the pinned child's
+/// visible index `0`.
+///
+/// Absence and an already-zero selector (`0` or `[0]`) leave the bytes
+/// unchanged (`Ok(None)`). A scalar nonzero index becomes `0`; a list becomes
+/// `[0]`. Malformed JSON, a non-object root, an empty list, and non-whole
+/// entries fail closed by naming `maya_config.gpu`.
+///
+/// # Errors
+///
+/// Returns a refusal sentence naming `maya_config.gpu` when the rendered config
+/// cannot be parsed or carries an unsupported selector shape.
+pub(crate) fn normalize_pinned_gpu_selector(text: &str) -> Result<Option<String>, String> {
+    let mut root: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+        format!("maya_config.gpu cannot be read from the rendered Maya config: {error}")
+    })?;
+    let Some(config) = root.as_object_mut() else {
+        return Err("maya_config.gpu: the rendered Maya config must be a JSON object".to_string());
+    };
+    let Some(value) = config.get("gpu").cloned() else {
+        return Ok(None);
+    };
+    let whole = |value: &serde_json::Value| {
+        value
+            .as_u64()
+            .filter(|number| *number <= u64::from(u32::MAX))
+    };
+    match value {
+        serde_json::Value::Number(_) => {
+            let Some(index) = whole(&value) else {
+                return Err("maya_config.gpu must be a non-negative whole GPU index".to_string());
+            };
+            if index == 0 {
+                return Ok(None);
+            }
+            config.insert("gpu".to_string(), serde_json::json!(0));
+        }
+        serde_json::Value::Array(cards) => {
+            if cards.is_empty() {
+                return Err("maya_config.gpu list must not be empty".to_string());
+            }
+            let mut indices = Vec::with_capacity(cards.len());
+            for card in &cards {
+                let Some(index) = whole(card) else {
+                    return Err(
+                        "maya_config.gpu list entries must be non-negative whole GPU indices"
+                            .to_string(),
+                    );
+                };
+                indices.push(index);
+            }
+            if indices == [0] {
+                return Ok(None);
+            }
+            config.insert("gpu".to_string(), serde_json::json!([0]));
+        }
+        _ => {
+            return Err(
+                "maya_config.gpu must be a non-negative whole GPU index or a list of them"
+                    .to_string(),
+            );
+        }
+    }
+    serde_json::to_string_pretty(&root)
+        .map(Some)
+        .map_err(|error| format!("maya_config.gpu cannot serialize the normalized config: {error}"))
+}
+
 /// The names the harness owns in the child environment, whatever an L1 config
 /// spells: the process search path, the interpreter's own setup, the Windows
-/// process basics, and the GPU selection the row's `gpu` key and the forced
-/// launch decide. Maya writes engine settings to the config's `env` under the
+/// process basics, and the GPU visibility and device order the harness pins.
+/// Maya writes engine settings to the config's `env` under the
 /// names the engine reads (`MAYA_*`, `HY4_*`, `DS4_*`, `IK2_*`, and the older
 /// `STRATA_*` fallbacks), so only this owned set is refused; the comparison is
 /// ASCII case-insensitive because the Windows environment is. The loader-control
@@ -1117,6 +1185,63 @@ mod tests {
             .into_engine_error()
             .to_string();
         assert!(error.contains("serve_model") && error.contains("other"));
+    }
+
+    /// The pinned Maya config selector becomes the child's visible index `0`:
+    /// scalar `1` -> `0`, list `[1]` -> `[0]`, while absence and already-zero
+    /// selectors keep their bytes unchanged. Malformed or unsupported shapes
+    /// refuse by naming `maya_config.gpu`. Falsifier: pass a nonzero selector
+    /// through unchanged and the preflight pin leaves Maya on a hidden card.
+    #[test]
+    fn pinned_maya_gpu_selector_normalizes_to_visible_zero() {
+        let scalar = normalize_pinned_gpu_selector(r#"{"gpu": 1, "model_name": "m"}"#)
+            .expect("scalar normalizes")
+            .expect("a nonzero scalar changes");
+        let scalar_value: serde_json::Value =
+            serde_json::from_str(&scalar).expect("normalized JSON");
+        assert_eq!(scalar_value["gpu"], 0, "scalar 1 becomes 0");
+
+        let list = normalize_pinned_gpu_selector(r#"{"gpu": [1], "model_name": "m"}"#)
+            .expect("list normalizes")
+            .expect("a nonzero list changes");
+        let list_value: serde_json::Value = serde_json::from_str(&list).expect("normalized JSON");
+        assert_eq!(list_value["gpu"], serde_json::json!([0]));
+
+        assert_eq!(
+            normalize_pinned_gpu_selector(r#"{"gpu": 0}"#).expect("zero parses"),
+            None,
+            "scalar 0 stays byte-unchanged"
+        );
+        assert_eq!(
+            normalize_pinned_gpu_selector(r#"{"gpu": [0]}"#).expect("zero list parses"),
+            None,
+            "list [0] stays byte-unchanged"
+        );
+        assert_eq!(
+            normalize_pinned_gpu_selector(r#"{"model_name": "m"}"#).expect("absence parses"),
+            None,
+            "absence stays byte-unchanged"
+        );
+
+        for bad in [
+            r#"{"gpu": "1"}"#,
+            r#"{"gpu": []}"#,
+            r#"{"gpu": [1, "x"]}"#,
+            r#"{"gpu": -1}"#,
+            r#"{"gpu": 1.5}"#,
+            r#"{"gpu": 4294967296}"#,
+            r#"[]"#,
+        ] {
+            let reason = normalize_pinned_gpu_selector(bad)
+                .expect_err("malformed or unsupported selector refuses");
+            assert!(
+                reason.contains("maya_config.gpu"),
+                "{bad} refusal must name maya_config.gpu: {reason}"
+            );
+        }
+        assert!(normalize_pinned_gpu_selector("not json")
+            .expect_err("malformed JSON refuses")
+            .contains("maya_config.gpu"));
     }
 
     /// The documented engine settings in the L1 `env` ride the staged profile:

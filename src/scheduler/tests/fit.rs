@@ -11,6 +11,7 @@ use crate::scheduler::{FitEntry, SchedulerHandle};
 /// runtime is a test bug.
 struct FitProbeRuntime {
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    envs: Mutex<Vec<BTreeMap<String, String>>>,
     version: Mutex<std::collections::VecDeque<ProbeOutcome>>,
     row: Mutex<std::collections::VecDeque<ProbeOutcome>>,
 }
@@ -19,6 +20,7 @@ impl FitProbeRuntime {
     fn new(version: Vec<ProbeOutcome>, row: Vec<ProbeOutcome>) -> Self {
         FitProbeRuntime {
             calls: Mutex::new(Vec::new()),
+            envs: Mutex::new(Vec::new()),
             version: Mutex::new(version.into()),
             row: Mutex::new(row.into()),
         }
@@ -38,6 +40,10 @@ impl FitProbeRuntime {
     /// holds the calls guard across an await.
     fn total_attempts(&self) -> usize {
         self.calls.lock().expect("calls lock").len()
+    }
+
+    fn env_attempts(&self) -> Vec<BTreeMap<String, String>> {
+        self.envs.lock().expect("envs lock").clone()
     }
 }
 
@@ -90,6 +96,17 @@ impl crate::engine::EngineRuntime for FitProbeRuntime {
         let mut answers = queue.lock().expect("queue lock");
         answers.pop_front().unwrap_or(ProbeOutcome::Failed)
     }
+
+    async fn run_probe_command_with_env(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        timeout: Duration,
+        env: &BTreeMap<String, String>,
+    ) -> ProbeOutcome {
+        self.envs.lock().expect("envs lock").push(env.clone());
+        self.run_probe_command(program, args, timeout).await
+    }
 }
 
 /// The live probe's captured answer: the same fixture the
@@ -131,6 +148,20 @@ fn fit_state(
     cfg: crate::config::AppConfig,
     runtime: Arc<dyn crate::engine::EngineRuntime>,
 ) -> ActorState {
+    fit_state_with_witness(
+        cfg,
+        runtime,
+        Arc::new(LedgerOnlyWitness) as Arc<dyn crate::budget::VramWitness>,
+    )
+}
+
+/// The fit-state fixture with the witness supplied by the caller, so a pin can
+/// script the selected card the probe environment follows.
+fn fit_state_with_witness(
+    cfg: crate::config::AppConfig,
+    runtime: Arc<dyn crate::engine::EngineRuntime>,
+    witness: Arc<dyn crate::budget::VramWitness>,
+) -> ActorState {
     let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
     adapters.insert(
         "llama".to_string(),
@@ -142,9 +173,28 @@ fn fit_state(
         crate::testutil::temp_dir("fit-state"),
         adapters,
         runtime,
-        Arc::new(LedgerOnlyWitness) as Arc<dyn crate::budget::VramWitness>,
+        witness,
         tx,
     )
+}
+
+/// A scripted witness that names one selected card and never samples.
+#[derive(Clone)]
+struct FitSelectedGpuWitness(Option<crate::gpu::SelectedGpu>);
+
+#[async_trait::async_trait]
+impl crate::budget::VramWitness for FitSelectedGpuWitness {
+    async fn sample(&self) -> Result<crate::budget::MemorySample, String> {
+        Err("scripted fit witness has no memory reading".to_string())
+    }
+
+    fn source(&self) -> String {
+        "scripted-fit-selected-gpu".to_string()
+    }
+
+    fn selected_gpu(&self) -> Option<crate::gpu::SelectedGpu> {
+        self.0.clone()
+    }
 }
 
 fn warns_holding(capture: &Arc<Mutex<Vec<CapturedWarn>>>, needle: &str) -> usize {
@@ -990,4 +1040,64 @@ async fn an_admit_hit_books_the_projection_a_proven_change_voids_it() {
         changed_row.fit_gb, None,
         "a rewritten model file is a proven change: the current admit books the ladder"
     );
+}
+
+/// The llama fit probe receives the selected-card CUDA environment over the
+/// scrubbed control baseline, so its projection follows the card the witness
+/// samples. Falsifier: on the pre-change probe seam the runtime receives no
+/// `CUDA_VISIBLE_DEVICES` or `CUDA_DEVICE_ORDER`.
+#[tokio::test]
+async fn the_fit_probe_receives_the_selected_card_env() {
+    let dir = crate::testutil::temp_dir("fit-probe-env");
+    seed_fit_tools(&dir);
+    std::fs::write(dir.join("turbo.gguf"), b"weights").expect("model stand-in");
+    let probe = Arc::new(FitProbeRuntime::new(
+        vec![ProbeOutcome::Answered("b11669".to_string())],
+        vec![ProbeOutcome::Answered(FIT_CAPTURED.to_string())],
+    ));
+    let selected = crate::gpu::SelectedGpu::from_card(crate::gpu::GpuCard {
+        index: 1,
+        uuid: "GPU-fit".to_string(),
+        pci_bus_id: "0000:02:00.0".to_string(),
+        name: "compute".to_string(),
+        total_gib: 72.0,
+        display_active: Some(false),
+        display_connected: Some(false),
+    });
+    let witness =
+        Arc::new(FitSelectedGpuWitness(Some(selected))) as Arc<dyn crate::budget::VramWitness>;
+    let mut state = fit_state_with_witness(
+        fit_config(&dir),
+        Arc::clone(&probe) as Arc<dyn crate::engine::EngineRuntime>,
+        witness,
+    );
+    let mut entry = fit_llama_entry(&dir, "fit-env-row");
+    state.catalog = vec![entry.clone()];
+    state.refresh_fit_on_admit(&mut entry);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while probe.env_attempts().len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the fit probe legs did not reach the env seam: calls={:?}",
+            probe.calls.lock().expect("calls lock")
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let envs = probe.env_attempts();
+    assert_eq!(envs.len(), 2, "the version and row legs carry the env");
+    let expected_visible = if cfg!(unix) { "GPU-fit" } else { "1" };
+    for env in &envs {
+        assert_eq!(
+            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+            Some(expected_visible),
+            "the selected card reaches the fit probe"
+        );
+        assert_eq!(
+            env.get("CUDA_DEVICE_ORDER").map(String::as_str),
+            Some("PCI_BUS_ID"),
+            "numeric CUDA indices follow the NVML PCI bus order"
+        );
+        assert_eq!(env.len(), 2, "only harness CUDA variables ride the probe");
+    }
 }

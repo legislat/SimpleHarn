@@ -101,7 +101,7 @@ in `ModelConf` beside the exe, then rescan or restart.
 | `strata_args` | Comma-separated engine argv tokens rendered into the profile's `args`. Put weights, quant, and context here, for example `--native D:\Models\m.gguf`. The harness forces `--host` and `--port` and refuses them in this list. A `strata_vision` block appends the engine's `--vision` switch, so do not write that token here too. |
 | `strata_lib_dirs` | Comma-separated absolute directories rendered as the profile's `lib_dirs`. |
 | `strata_env` | Whitespace-separated `STRATA_<NAME>=<VALUE>` tokens rendered as the profile's `env`. Only uppercase `STRATA_`-prefixed engine settings pass. |
-| `strata_gpu` / `strata_parallel` | Non-negative integers rendered as the profile's `gpu` / `parallel`. |
+| `strata_gpu` / `strata_parallel` | Non-negative integers rendered as the profile's `gpu` / `parallel`. A nonzero `strata_gpu` must equal the selected GPU index; the harness refuses a disagreement by key name. A row with `strata_gpu` absent or `0` receives the `CUDA_VISIBLE_DEVICES` pin. |
 | `strata_vision` | Whitespace-separated `k=v` vision block over the closed key set `exe`, `mmproj`, `model`, `gpu`, `max_tokens`, `min_tokens`, `threads`, `elastic`, `mib`, `idle_s`. `exe`, `mmproj`, and `model` are absolute paths and are required together. `gpu` defaults on. Rendering the block also appends the `--vision` switch to `args`. |
 | `strata_sampling` | Whitespace-separated `key=value` sampling defaults (number or bool) rendered as the profile's `sampling` dict. |
 | `strata_aliases` | Comma-separated served alias names rendered as the profile's `aliases` list. |
@@ -128,7 +128,7 @@ in `ModelConf` beside the exe, then rescan or restart.
 | `xolotl_args` | Comma-separated engine argv rendered into the profile's `args`; each entry is a whitespace-separated group of engine words (`--backend cuda`), and the render emits the engine's one-word-per-element array. The harness forces `--host` and `--port` and refuses them in this list. A relative `-m` must resolve against `xolotl_cwd`; `--engram` entries (split on `;`) and `--rank` must exist, each refusal naming the flag and the path. The Ctx figure is the digits-only `--ctx` figure here. |
 | `xolotl_env` | Whitespace-separated `NAME=VALUE` tokens rendered as the profile's `env`. Only uppercase `STRATA_`-prefixed engine settings and the curated `GGML_NO_BACKTRACE` pass; values are plain words or paths (no whitespace). `STRATA_SERVE_DSPARK` and `STRATA_DSPARK_KEEP` are existence-checked by path (the keep value's `:64`-style suffix is stripped first); absence means no DSpark. |
 | `xolotl_lib_dirs` | Comma-separated absolute directories rendered as the profile's `lib_dirs`. |
-| `xolotl_gpu` | Non-negative integer rendered as the profile's `gpu`. |
+| `xolotl_gpu` | Non-negative integer rendered as the profile's `gpu`. A nonzero `xolotl_gpu` must equal the selected GPU index; the harness refuses a disagreement by key name. A row with `xolotl_gpu` absent or `0` receives the `CUDA_VISIBLE_DEVICES` pin. |
 | `xolotl_sampling` | Whitespace-separated `key=value` sampling defaults (number or bool) rendered as the profile's `sampling` dict. |
 | `xolotl_aliases` | Comma-separated served alias names rendered as the profile's `aliases` list. |
 | `xolotl_reasoning_budget` | Non-negative integer rendered as the profile's `reasoning_budget_tokens`. |
@@ -138,7 +138,7 @@ in `ModelConf` beside the exe, then rescan or restart.
 | `extra_args` | **Policy-filtered passthrough, not a closed allow-list.** The harness splits the value on whitespace. A long option token is refused when it is a typed key's spelling, a harness-forced word, or a reviewed security/egress word; every other long option passes with its safe value tokens. The reviewed forbidden record and its owner sentences live in `policy.rs`; `--help` is not a passthrough. Inline `--flag=value` is checked by name and value. The harness appends its forced `--host 127.0.0.1`, `--port`, and `cpu_offload` `-ngl 0` after these args, and they win. A new reviewed knob needs a forbidden-record classification, never an adapter hotfix. |
 | `ninfer_image` | **Required for ninfer**: selects **template mode, the only mode**. The harness renders the canonical autostart script from your yaml, stages it into the distro, verifies it by distro-side checksum, and launches exactly **that** script. Its required companions are `ninfer_model_name` (the directory that holds the artifact), `ninfer_artifact` (the file inside it), and `ninfer_model_roots` (comma-separated absolute WSL directories, searched in order). Each must be a plain word, and the harness refuses a bad value and names the key. `ninfer_internal_port` (the port the container binds inside its own namespace) is optional and defaults to the harness internal number **8808**. That is the harness's 87xx family plus 100: clear of the manual 80xx world, the 87xx listeners, and the 181xx engine plan. It may not name a `protected_ports`, public-listener, or harness engine port. The manual/harness separation covers container-internal numbers too, so the harness refuses a row that borrows one at load, and the rescan names it. |
 | `ninfer_serve_cmd` | The server command inside the container (default `ninfer-serve`). |
-| `ninfer_gpu_device` | Comma-separated device selector for `--gpus device=` (default `0`). |
+| `ninfer_gpu_device` | Comma-separated device selector for `--gpus device=` (default `0`). At launch, the harness rewrites the rendered canonical script's device slot to the selected physical NVML index. |
 | `ninfer_serve_args` | Extra flags appended to the serve line, as shell-bare tokens. Both shipped engine parsers reject the `--flag=value` form, so write each option with a space and put the value in its own token, for example `--spec dflash2`. Option tokens must be long options that start with `--`. The canonical script reserves these options: `--host`, `--port`, `--api-key`, `--data-dir`, `--data-dir-permissions`, `--model`, `--model-id`, `--log-level`, `--log-dir`, `--uds`, `--ssl-keyfile`, `--ssl-certfile`, `--max-context`, `--kv-capacity`, `--context-capacity`, `--max-concurrency`, `--kv-dtype`. The harness refuses each of them by exact name and by a strict abbreviation, so `--host` and `--max-cont` refuse while a longer documented option such as `--host-context-mib` or `--host-cache-capacity` passes. Your args can therefore never resize what the cost estimate measured. |
 | `ninfer_model_id` | Optional OpenAI-style served id, passed as `--model-id`. |
 | `ninfer_env` | Extra container environment as whitespace- or comma-separated `NAME=VALUE` pairs. The admissible names are the uppercase `NINFER_*` family plus `CUDA_MODULE_LOADING=EAGER\|LAZY`; values stay shell-bare, names must be non-empty, and duplicates are refused. The harness refuses `LD_PRELOAD`, `PATH`, and any other arbitrary name by name; a new env family needs a code review. |
@@ -576,13 +576,15 @@ refuses the row. The config's `env` carries the engine's documented settings
 with scalar values: `MAYA_*` names, engine-specific names such as `HY4_*`,
 `DS4_*`, and `IK2_*`, and the older `STRATA_*` fallbacks. The scan refuses the
 names the harness owns by name (the process search path and scratch directory,
-the Python interpreter setup, the GPU selection the row's `gpu` key decides,
-and the loader-control namespace); every other legal name passes, so a new
+the Python interpreter setup, the GPU visibility and device order the harness
+pins, and the loader-control namespace); every other legal name passes, so a new
 upstream setting needs no adapter change. The harness then removes
 `host`, `port`, `api_key`, `idle_unload_s`, and `cors_origins`, forces
 `model_management` to `false`, stages the scrubbed JSON content-addressed
 under `.simpleharn\maya-profiles` beside the exe, and rewrites `--config` to
-exactly that file. The bind is the forced loopback argv, the port is
+exactly that file. When the harness pins a card, it normalizes the staged
+config's `gpu` selector to the child's visible index `0` (`0` or `[0]`).
+The bind is the forced loopback argv, the port is
 harness-assigned, and there is no API key. The forced
 `model_management: false` lets no client unload, load, or switch the model
 on a managed resident, and the removed `cors_origins` lets no config grant
@@ -941,4 +943,3 @@ key and the later slice. The adapter measures nothing. A `cost: fixed` row books
 its declared `vram_gb`, a `cost: greedy` row runs under the launch floor, and
 `cost: exact` is refused: the foreign adapter promises no engine-computed
 measurement.
-

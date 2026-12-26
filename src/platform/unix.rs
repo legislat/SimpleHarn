@@ -573,12 +573,17 @@ mod tests {
         );
         assert_eq!(path.parent(), Some(std::path::Path::new(expected_dir)));
 
+        // The temporary TMPDIR window must stay writable: other parallel tests
+        // call std::env::temp_dir() through crate::testutil::temp_dir(), so a
+        // read-only value such as /var/tmp can panic an unrelated test with
+        // EROFS on hosts where that directory is read-only.
+        let tmpdir = crate::testutil::temp_dir("unix-env-tmpdir");
         let xdg_before = std::env::var_os("XDG_RUNTIME_DIR");
         let tmpdir_before = std::env::var_os("TMPDIR");
         // Safety: guarded env writes; no lock-path code reads either variable.
         unsafe {
             std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-            std::env::set_var("TMPDIR", "/var/tmp");
+            std::env::set_var("TMPDIR", &tmpdir);
         }
         let with_env = lock_file_path();
         // Safety: the same guarded window restores the exact prior values;

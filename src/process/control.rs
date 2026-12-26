@@ -181,7 +181,21 @@ pub(super) async fn run_control_command_timeout(
     args: &[String],
     timeout: Duration,
 ) -> ControlOutcome {
-    run_control_command_with_stdin_timeout(program, args, &[], timeout).await
+    run_control_command_with_stdin_timeout_env(program, args, &[], timeout, &BTreeMap::new()).await
+}
+
+/// [`run_control_command_timeout`] with harness-owned environment additions.
+///
+/// The fit probe uses this seam to pass the selected-card CUDA variables over
+/// the scrubbed OS baseline. The entries apply last, so they override a
+/// baseline twin if a name ever collides.
+pub(super) async fn run_control_command_timeout_with_env(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    env: &BTreeMap<String, String>,
+) -> ControlOutcome {
+    run_control_command_with_stdin_timeout_env(program, args, &[], timeout, env).await
 }
 
 /// [`run_control_command`] with a stdin payload. The ONLY legitimate use is the
@@ -196,17 +210,25 @@ pub(super) async fn run_control_command_with_stdin(
     args: &[String],
     stdin: &[u8],
 ) -> ControlOutcome {
-    run_control_command_with_stdin_timeout(program, args, stdin, CONTROL_TIMEOUT).await
+    run_control_command_with_stdin_timeout_env(
+        program,
+        args,
+        stdin,
+        CONTROL_TIMEOUT,
+        &BTreeMap::new(),
+    )
+    .await
 }
 
 /// The body behind [`run_control_command`], [`run_control_command_timeout`] and
 /// [`run_control_command_with_stdin`]: the ONE place a control [`Command`] is
-/// built, with the deadline as the only varying parameter.
-async fn run_control_command_with_stdin_timeout(
+/// built. The deadline and harness-owned environment additions vary by caller.
+async fn run_control_command_with_stdin_timeout_env(
     program: &str,
     args: &[String],
     stdin: &[u8],
     timeout: Duration,
+    env: &BTreeMap<String, String>,
 ) -> ControlOutcome {
     let mut command = Command::new(program);
     command
@@ -218,6 +240,9 @@ async fn run_control_command_with_stdin_timeout(
         .stderr(Stdio::piped());
     hide_window(&mut command);
     for (key, value) in control_child_env() {
+        command.env(key, value);
+    }
+    for (key, value) in env {
         command.env(key, value);
     }
     // Control children are local shells (a staging driver, a docker helper),
