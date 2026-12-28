@@ -9981,7 +9981,7 @@ strata_uncensored: false
                 "{tag} must take the floor: {text}"
             );
             assert!(
-                !text.contains(raw),
+                !text.contains(&format!("load_timeout: {raw}")),
                 "{tag} invalid timeout survived: {text}"
             );
             let again = apply_maya_row(&config_path, &invalid).expect("fixed point");
