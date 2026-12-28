@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, security reporter]
 source_of_truth_for: [vulnerability reporting, supported versions, supported security posture]
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-28
 review_trigger: release, security-change
 ---
 

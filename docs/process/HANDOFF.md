@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [agent, operator]
 source_of_truth_for: [handoff protocol]
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-28
 review_trigger: behavior-change, release, quarterly
 ---
 

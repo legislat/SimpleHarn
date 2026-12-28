@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, operator, agent]
 source_of_truth_for: [command-line verbs, exit behavior]
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-28
 review_trigger: behavior-change, release
 ---
 
