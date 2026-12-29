@@ -375,6 +375,23 @@ function renderMemory(status) {
   const mem = status.mem;
   const bars = [];
   volatilePainters = [];
+  // Pool labels use the NVML index and the short card model name instead of the
+  // long UUID. Keep the stable id as the DOM key so SSE patches still match.
+  const cardLabel = (card) => {
+    const index = Number.isInteger(card.index) ? "GPU" + card.index : null;
+    const raw = String(card.name || "").trim();
+    if (!raw) return card.id || "card";
+    const shortName = raw
+      .replace(/^NVIDIA\s+/i, "")
+      .replace(/^GeForce\s+/i, "")
+      .replace(/\b\d+\s*GB\b.*$/i, "")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .toUpperCase();
+    if (!shortName) return card.id || "card";
+    return index ? `${index}-${shortName}` : shortName;
+  };
   // Pool mode carries one record per card. Render one honest bar per card and
   // keep the legacy single bar when the server omits the array.
   const cards = Array.isArray(mem.cards) ? mem.cards : null;
@@ -385,7 +402,7 @@ function renderMemory(status) {
         el(
           "span",
           { class: "sh-card-badge" },
-          text(`${card.id} · ${card.role || "compute"}`),
+          text(cardLabel(card)),
         ),
       );
       if (card.booked_gb > 0) {
@@ -404,7 +421,7 @@ function renderMemory(status) {
         const note = el(
           "div",
           { class: "sh-mem-unavailable", role: "status" },
-          text("Card " + card.id + " memory unavailable" + code),
+          text("Card " + cardLabel(card) + " memory unavailable" + code),
         );
         note.setAttribute("title", "source: " + (card.source || "unavailable"));
         bars.push(
@@ -427,7 +444,7 @@ function renderMemory(status) {
             : "";
         label.setAttribute(
           "title",
-          `VRAM ${current.observed_used_gb.toFixed(1)} / ${current.total_gb.toFixed(0)} GiB (${current.source}; ${attribution}${booked}; hatched = ${current.reserve_gb.toFixed(1)} GiB reserve; card ${current.id}, ${current.role || "compute"})`,
+          `VRAM ${current.observed_used_gb.toFixed(1)} / ${current.total_gb.toFixed(0)} GiB (${current.source}; ${attribution}${booked}; hatched = ${current.reserve_gb.toFixed(1)} GiB reserve; card ${cardLabel(current)}, ${current.role || "compute"})`,
         );
         label.replaceChildren(
           text(

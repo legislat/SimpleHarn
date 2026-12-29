@@ -934,6 +934,8 @@ async fn pool_status_adds_mem_cards_and_keeps_legacy_fields() {
     let cards = mem["cards"].as_array().expect("mem.cards array");
     assert_eq!(cards.len(), 2, "one record per configured card");
     assert_eq!(cards[0]["id"], json!("GPU-a"));
+    assert_eq!(cards[0]["index"], json!(0));
+    assert_eq!(cards[0]["name"], json!("GPU-a"));
     assert_eq!(cards[0]["role"], json!("compute"));
     assert_eq!(cards[0]["display"], json!(false));
     assert_eq!(cards[0]["total_gb"], json!(72.0));
@@ -944,6 +946,8 @@ async fn pool_status_adds_mem_cards_and_keeps_legacy_fields() {
     assert_eq!(cards[0]["source"], json!("scripted-mem"));
     assert!(cards[0]["unavailable_code"].is_null());
     assert_eq!(cards[1]["id"], json!("GPU-b"));
+    assert!(cards[1]["index"].is_null());
+    assert!(cards[1]["name"].is_null());
     assert_eq!(cards[1]["role"], json!("display"));
     assert_eq!(cards[1]["display"], json!(true));
     assert_eq!(cards[1]["reserve_gb"], json!(2.0));

@@ -175,8 +175,9 @@ booking.
   row. An host that loads nothing CPU reads `0.0`.
 - `mem.ram_reserve_gb`: the reserve the RAM gate subtracts before it
   compares. It rides beside the host reading.
-- `mem.cards[]`: present in pool mode. Each entry carries the stable `id`, `role`,
-  `display`, `enabled`, `allow_inference`, `reserve_gb`, `booked_gb`,
+- `mem.cards[]`: present in pool mode. Each entry carries the stable `id`, NVML
+  `index`, model `name`, `role`, `display`, `enabled`, `allow_inference`,
+  `reserve_gb`, `booked_gb`,
   `in_flight_gb`, `total_gb`, `observed_used_gb`, `attributed_gb`, `attribution`,
   `source`, and `unavailable_code` for one configured card. A missing or
   unreadable card reports a code and null figures, never zero. Single-card mode

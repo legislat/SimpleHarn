@@ -519,10 +519,15 @@ async fn pool_mem_section(
     let mut cards = Vec::with_capacity(state.config.gpus.len());
     for card in &state.config.gpus {
         let id = card.id.trim().to_string();
+        let resolved = state.witness.selected_gpu_card(&id);
+        let card_name = resolved.as_ref().and_then(|gpu| gpu.name.clone());
+        let card_index = resolved.as_ref().map(|gpu| gpu.index);
         let card_installed = installed.get(&id).copied().unwrap_or(0.0);
         let card_in_flight = in_flight.get(&id).copied().unwrap_or(0.0);
         let mut entry = json!({
             "id": id,
+            "index": card_index,
+            "name": card_name,
             "role": card.role.to_string(),
             "display": card.role == crate::config::CardRole::Display,
             "enabled": card.enabled,

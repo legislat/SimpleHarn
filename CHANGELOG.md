@@ -67,6 +67,9 @@ pending.
   observed used memory, attribution, source, and unavailable code. The control
   page renders one VRAM bar per card and keeps the legacy single bar when
   `mem.cards[]` is absent.
+- Pool card badges use the NVML index and short card model name (for example
+  `GPU1-RTX-PRO-5000`) instead of the full UUID. The stable id remains the SSE
+  DOM key.
 
 ### Changed
 

@@ -469,12 +469,14 @@ const driver = `
     pooled.mem.cards = [
       {
         id: "GPU-compute", role: "compute", display: false, enabled: true,
+        index: 1, name: "NVIDIA RTX PRO 5000 72GB Blackwell",
         allow_inference: true, reserve_gb: 2, booked_gb: 3.5, in_flight_gb: 3.5,
         total_gb: 72, observed_used_gb: 40, attributed_gb: 12.3,
         attribution: "per_process", source: "NVML", unavailable_code: null,
       },
       {
         id: "GPU-display", role: "display", display: true, enabled: true,
+        index: 0, name: "NVIDIA GeForce RTX 5070 Ti",
         allow_inference: false, reserve_gb: 8, booked_gb: 0, in_flight_gb: 0,
         total_gb: null, observed_used_gb: null, attributed_gb: null,
         attribution: null, source: "unavailable",
@@ -491,8 +493,8 @@ const driver = `
     const badges = findAll(memEl, "span", "sh-card-badge").map(textOf);
     check("pool renders a badge per card",
       badges.length === 2 &&
-        badges.some((b) => b.indexOf("GPU-compute") >= 0) &&
-        badges.some((b) => b.indexOf("GPU-display") >= 0),
+        badges.some((b) => b.indexOf("GPU1-RTX-PRO-5000") >= 0) &&
+        badges.some((b) => b.indexOf("GPU0-RTX-5070-TI") >= 0),
       badges.join(" || "));
     const bookedBadges = findAll(memEl, "span", "sh-card-booked").map(textOf);
     check("pool shows the booked value",
@@ -503,14 +505,14 @@ const driver = `
       String(findAll(memEl, "u", "sh-reserve").length));
     const computeTitle = fullText(cardBars[0]);
     check("pool bar names card, source, attribution, booked, reserve",
-      computeTitle.indexOf("card GPU-compute, compute") >= 0 &&
+      computeTitle.indexOf("card GPU1-RTX-PRO-5000, compute") >= 0 &&
         computeTitle.indexOf("NVML; attributed 12.3 GiB") >= 0 &&
         computeTitle.indexOf("booked 3.5 GiB") >= 0 &&
         computeTitle.indexOf("hatched = 2.0 GiB reserve") >= 0,
       computeTitle);
     check("pool states the unavailable card honestly",
-      textOf(memEl).indexOf("Card GPU-display memory unavailable (witness_error)") >= 0 &&
-        textOf(memEl).indexOf("GPU-display memory unavailable") >= 0,
+      textOf(memEl).indexOf("Card GPU0-RTX-5070-TI memory unavailable (witness_error)") >= 0 &&
+        textOf(memEl).indexOf("GPU0-RTX-5070-TI memory unavailable") >= 0,
       textOf(memEl));
 
     // A memory-only card tick patches the existing bars in place, without a
