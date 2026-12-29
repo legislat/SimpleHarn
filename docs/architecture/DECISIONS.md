@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [architect, agent]
 source_of_truth_for: [settled and deferred decisions]
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 review_trigger: new-decision, release
 ---
 
@@ -862,3 +862,8 @@ references still resolve. Every entry carries one status prefix:
   private wave-verification package run in an operator-spawned session" - is
   superseded and preserved as historical in the private ledger. | 2026-12-20 |
   operator ruling 2026-12-20
+- **Accepted** Single-writer scheduler actor for multi-GPU: one actor owns every
+  mutable scheduler state, and each card has its own witness and ledger. The
+  model is the approved target for v1.7.2 and v1.8.0; shipped v1.7.1 remains
+  single-card. Detail in `docs/architecture/SCHEDULER_ACTOR.md` | 2026-12-29 |
+  operator ruling 2026-12-29

@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: agent
 source_of_truth_for: [agent behavior, routing]
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 review_trigger: behavior-change, release, new-decision
 ---
 
@@ -164,4 +164,5 @@ Pointers only. The named file owns the content.
 | Binding invariants | `docs/architecture/DOCTRINE.md` |
 | Full decision ledger | `docs/architecture/DECISIONS.md` |
 | Current architecture | `docs/architecture/OVERVIEW.md` |
+| Scheduler actor model | `docs/architecture/SCHEDULER_ACTOR.md` |
 | Documentation map | `docs/DOCS_README.md` |

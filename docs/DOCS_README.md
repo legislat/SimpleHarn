@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent, architect]
 source_of_truth_for: [documentation routing]
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 review_trigger: release, quarterly, new-decision
 ---
 
@@ -94,6 +94,7 @@ is durable and belongs in this tree.
 | [DOCTRINE.md](architecture/DOCTRINE.md) | One-page binding invariants; every agent must carry it | active |
 | [DECISIONS.md](architecture/DECISIONS.md) | Full ruling ledger: LOCKED / DEFERRED / DELIVERED / DATED RULINGS (single home) | active |
 | [OVERVIEW.md](architecture/OVERVIEW.md) | Current architecture, modules, data flow | active |
+| [SCHEDULER_ACTOR.md](architecture/SCHEDULER_ACTOR.md) | Approved multi-GPU scheduler actor model: single writer, per-card ledgers, admission, placement, failure model, release mapping | active |
 | [DEFERRED-IDEAS.md](architecture/DEFERRED-IDEAS.md) | Design notes for Berth items: B8 warm-during-release spike (closed 2026-12-08; stays built, off by default), B9 priority classes, B10 restart reconciliation; no rulings | active |
 
 ### docs/reference/
