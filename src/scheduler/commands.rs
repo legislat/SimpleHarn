@@ -621,6 +621,7 @@ impl ActorState {
                     slot,
                     evicted: false,
                     cost: occupant.need.0,
+                    card_id: occupant.card_id.clone(),
                 };
                 (JobId(self.next_job), slot_state.category, victim)
             }
@@ -680,6 +681,8 @@ impl ActorState {
             note: Some(note.to_string()),
             warnings: Vec::new(),
             slot: Some(slot),
+            card_id: None,
+            gpu_placement: crate::model::GpuPlacement::Auto,
             // Unload rows queue against an occupant, not a file: nothing to compare.
             queue_fingerprint: None,
         };

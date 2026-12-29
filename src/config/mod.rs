@@ -90,8 +90,9 @@ impl CategoryId {
 
 /// How the harness selects the one GPU that admission samples and engines use.
 ///
-/// The harness stays single-card: this mode selects one card and never pools
-/// cards, splits a model, or exposes a second-card UI.
+/// `single_auto` and `single_manual` keep the one-card selection behavior.
+/// `pool` selects one card per load from the configured `gpus` array; it never
+/// splits a model across cards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuMode {
@@ -105,6 +106,9 @@ pub enum GpuMode {
     SingleAuto,
     /// Sample `device_index` and keep the historical index behavior.
     SingleManual,
+    /// Use the configured card pool. Each load pins to one card; admission
+    /// never sums free VRAM across cards.
+    Pool,
 }
 
 impl fmt::Display for GpuMode {
@@ -112,7 +116,128 @@ impl fmt::Display for GpuMode {
         f.write_str(match self {
             GpuMode::SingleAuto => "single_auto",
             GpuMode::SingleManual => "single_manual",
+            GpuMode::Pool => "pool",
         })
+    }
+}
+
+/// The role a pooled card reports to selection and display.
+///
+/// `role` is advisory. `allow_inference` is the placement gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CardRole {
+    /// A compute card. The role is advisory: auto placement does not prefer
+    /// compute over display. Selection uses display output, total, UUID, and
+    /// resolved index as section 6 of `SCHEDULER_ACTOR.md` defines.
+    #[default]
+    Compute,
+    /// A display card. It may serve inference only when `allow_inference` is
+    /// true.
+    Display,
+}
+
+impl fmt::Display for CardRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CardRole::Compute => "compute",
+            CardRole::Display => "display",
+        })
+    }
+}
+
+/// One configured card in the `gpus` pool array.
+///
+/// `id` is a stable card identity: a GPU UUID (`GPU-...`) or a PCI bus ID.
+/// The witness resolves the ID to the live NVML index at boot or on first use.
+/// A missing card fails closed. `reserve_gb` is the per-card reserve when set;
+/// when absent the global `vram_reserve_gb` applies. `allow_inference` gates
+/// placement. A disabled card stays out of auto placement and refuses pinning.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuCardConfig {
+    /// Stable card identity: a GPU UUID or PCI bus ID.
+    pub id: String,
+    /// Advisory role for selection and display.
+    #[serde(default)]
+    pub role: CardRole,
+    /// Per-card reserve in GiB. Absent uses the global `vram_reserve_gb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_gb: Option<f64>,
+    /// Placement gate for inference on this card.
+    #[serde(default = "default_allow_inference")]
+    pub allow_inference: bool,
+    /// Whether the card participates in the pool.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_allow_inference() -> bool {
+    true
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Whether `id` is a stable card identity: a GPU UUID or a PCI bus ID.
+///
+/// A bare CUDA ordinal is not stable across reboots and is refused. The model
+/// `gpu` placement key and the config `gpus[].id` field share this rule.
+#[must_use]
+pub(crate) fn is_stable_card_id(id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() || id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if id.starts_with("GPU-") && id.len() > 4 {
+        return true;
+    }
+    parse_pci_bus_id(id).is_some()
+}
+
+/// Parses a PCI bus ID into its numeric `(domain, bus, device, function)`
+/// fields. Both the legacy 4-hex domain (`0000:01:00.0`) and NVML's 8-hex
+/// domain (`00000000:01:00.0`) are accepted. UUIDs stay exact.
+#[must_use]
+pub(crate) fn parse_pci_bus_id(id: &str) -> Option<(u32, u32, u32, u32)> {
+    let id = id.trim();
+    let (head, function) = id.rsplit_once('.')?;
+    if function.len() != 1 || !function.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut parts = head.split(':');
+    let domain = parts.next()?;
+    let bus = parts.next()?;
+    let device = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let hex = |part: &str, len: usize| -> Option<u32> {
+        (part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(part, 16).ok())
+            .flatten()
+    };
+    Some((
+        hex(domain, 4).or_else(|| hex(domain, 8))?,
+        hex(bus, 2)?,
+        hex(device, 2)?,
+        u32::from_str_radix(function, 16).ok()?,
+    ))
+}
+
+/// Whether two card IDs name the same card. UUIDs compare exactly; PCI bus IDs
+/// compare their parsed numeric fields so 4-hex and 8-hex domain spellings match.
+#[must_use]
+pub(crate) fn card_ids_equal(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a == b {
+        return true;
+    }
+    match (parse_pci_bus_id(a), parse_pci_bus_id(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -643,6 +768,14 @@ pub struct AppConfig {
     /// file states the sampled index even at the default.
     #[serde(default = "default_device_index")]
     pub device_index: u32,
+    /// Configured card pool for `gpu_mode: pool`.
+    ///
+    /// An absent or empty array serializes nothing, so single-card configs keep
+    /// their exact file shape. Pool mode requires at least two enabled cards.
+    /// Card totals come from the witness; `vram_total_gb` stays the legacy
+    /// single-card ceiling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<GpuCardConfig>,
     /// Launch floor applied to `cost: greedy` models that carry no explicit
     /// `launch_only_with_at_least_vram_free`: greedy loads are never unguarded
     /// (operator design note, 2026-10-26).
@@ -786,6 +919,7 @@ impl fmt::Debug for AppConfig {
             witness_tolerance_gb,
             gpu_mode,
             device_index,
+            gpus,
             greedy_launch_min_free_gb,
             expert_offload_evict_cpu_above_gb,
             wsl_distro,
@@ -823,6 +957,7 @@ impl fmt::Debug for AppConfig {
             .field("witness_tolerance_gb", witness_tolerance_gb)
             .field("gpu_mode", gpu_mode)
             .field("device_index", device_index)
+            .field("gpus", gpus)
             .field("greedy_launch_min_free_gb", greedy_launch_min_free_gb)
             .field(
                 "expert_offload_evict_cpu_above_gb",
@@ -864,6 +999,7 @@ impl Default for AppConfig {
             witness_tolerance_gb: default_witness_tolerance(),
             gpu_mode: default_gpu_mode(),
             device_index: default_device_index(),
+            gpus: Vec::new(),
             greedy_launch_min_free_gb: default_greedy_min_free(),
             expert_offload_evict_cpu_above_gb: default_expert_offload_evict_cpu_above(),
             measured_sample_s: default_measured_sample_s(),
@@ -1073,6 +1209,37 @@ impl AppConfig {
     /// One [`ConfigError::Invalid`] per violation; an empty return means the config is
     /// internally consistent. The `default_model`-names-a-real-model check happens after
     /// catalog scan and is out of scope here.
+    /// Looks up one configured card by its stable id.
+    #[must_use]
+    pub fn gpu_card(&self, id: &str) -> Option<&GpuCardConfig> {
+        self.gpus.iter().find(|card| card_ids_equal(&card.id, id))
+    }
+
+    /// The configured spelling of a card ID matched by UUID or normalized PCI
+    /// fields. Admission stores this canonical identity on the job card.
+    #[must_use]
+    pub fn canonical_gpu_card_id(&self, id: &str) -> Option<String> {
+        self.gpu_card(id).map(|card| card.id.trim().to_string())
+    }
+
+    /// The reserve one card uses: its own `reserve_gb`, else the global
+    /// `vram_reserve_gb` fallback.
+    #[must_use]
+    pub fn card_reserve_gb(&self, card: &GpuCardConfig) -> f64 {
+        card.reserve_gb.unwrap_or(self.vram_reserve_gb)
+    }
+
+    /// The enabled card IDs in configured order. Auto placement and the per-card
+    /// witness sample use this candidate set.
+    #[must_use]
+    pub fn pool_enabled_card_ids(&self) -> Vec<String> {
+        self.gpus
+            .iter()
+            .filter(|card| card.enabled)
+            .map(|card| card.id.trim().to_string())
+            .collect()
+    }
+
     pub fn validate(&self) -> Vec<ConfigError> {
         let mut errors = Vec::new();
         // A blank token must not silently disable auth: the guard reads an empty value
@@ -1305,6 +1472,53 @@ impl AppConfig {
                          negative reserve makes the budget grow as more reserve is asked for)"
                     .to_string(),
             });
+        }
+        // The card pool: every configured card carries a stable identity, and a
+        // pool must have at least two enabled cards. A duplicate ID is refused by
+        // name here; a missing live card fails closed when the witness resolves it.
+        let mut card_ids: Vec<String> = Vec::new();
+        for (index, card) in self.gpus.iter().enumerate() {
+            let field = format!("gpus[{index}].id");
+            let id = card.id.trim();
+            if id.is_empty() || id.chars().any(char::is_control) {
+                errors.push(ConfigError::Invalid {
+                    field,
+                    reason: "must name a non-empty printable card id".to_string(),
+                });
+            } else if !is_stable_card_id(id) {
+                errors.push(ConfigError::Invalid {
+                    field,
+                    reason: format!(
+                        "must be a stable GPU UUID (`GPU-...`) or PCI bus ID, got `{id}`"
+                    ),
+                });
+            } else if card_ids.iter().any(|seen| card_ids_equal(seen, id)) {
+                errors.push(ConfigError::Invalid {
+                    field: format!("gpus[{index}]"),
+                    reason: format!("duplicate card id `{id}`"),
+                });
+            } else {
+                card_ids.push(id.to_string());
+            }
+            if let Some(reserve) = card.reserve_gb {
+                if !(reserve.is_finite() && reserve >= 0.0) {
+                    errors.push(ConfigError::Invalid {
+                        field: format!("gpus[{index}].reserve_gb"),
+                        reason: "must be a finite number greater than or equal to 0".to_string(),
+                    });
+                }
+            }
+        }
+        if self.gpu_mode == GpuMode::Pool {
+            let enabled = self.gpus.iter().filter(|card| card.enabled).count();
+            if enabled < 2 {
+                errors.push(ConfigError::Invalid {
+                    field: "gpus".to_string(),
+                    reason: format!(
+                        "gpu_mode pool requires at least two enabled cards, found {enabled}"
+                    ),
+                });
+            }
         }
         if !(self.ram_reserve_gb.is_finite() && self.ram_reserve_gb >= 0.0) {
             errors.push(ConfigError::Invalid {
@@ -1904,6 +2118,122 @@ mod tests {
             stamped["device_index"],
             serde_json::json!(0),
             "the manual selector stays serialized"
+        );
+    }
+
+    /// Pool mode needs at least two enabled cards; each card carries a stable
+    /// identity and a per-card reserve fallback. The falsifier is the one-card
+    /// pool and the duplicate id: both must refuse by name.
+    #[test]
+    fn pool_mode_requires_two_enabled_cards_and_refuses_duplicate_ids() {
+        let one = AppConfig::parse(
+            "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"GPU-a\",\"role\":\"display\",\"allow_inference\":false}]}",
+        )
+        .expect("parses");
+        let errors = one.validate();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("at least two enabled cards")),
+            "{errors:?}"
+        );
+
+        let duplicate = AppConfig::parse(
+            "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"GPU-a\"},{\"id\":\"GPU-a\"}]}",
+        )
+        .expect("parses");
+        let errors = duplicate.validate();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("duplicate card id `GPU-a`")),
+            "{errors:?}"
+        );
+
+        let valid = AppConfig::parse(
+            "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"GPU-a\",\"role\":\"display\",\"allow_inference\":false,\"reserve_gb\":4.0},{\"id\":\"GPU-b\",\"role\":\"compute\"}]}",
+        )
+        .expect("parses");
+        assert!(valid.validate().is_empty(), "{:?}", valid.validate());
+        assert_eq!(valid.card_reserve_gb(&valid.gpus[0]), 4.0);
+        assert_eq!(
+            valid.card_reserve_gb(&valid.gpus[1]),
+            valid.vram_reserve_gb,
+            "an absent per-card reserve falls back to the global reserve"
+        );
+    }
+
+    /// Malformed card rows refuse by name: a numeric id is not stable, and a
+    /// negative or non-finite reserve is not a safe margin.
+    #[test]
+    fn pool_card_malformed_values_refuse_by_field_name() {
+        for (text, needle) in [
+            (
+                "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"0\"},{\"id\":\"GPU-b\"}]}",
+                "gpus[0].id",
+            ),
+            (
+                "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"GPU-a\",\"reserve_gb\":-1},{\"id\":\"GPU-b\"}]}",
+                "gpus[0].reserve_gb",
+            ),
+            (
+                "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"GPU-a\",\"role\":\"other\"},{\"id\":\"GPU-b\"}]}",
+                "other",
+            ),
+        ] {
+            let outcome = AppConfig::parse(text);
+            match outcome {
+                Ok(cfg) => {
+                    let errors = cfg.validate();
+                    assert!(
+                        errors.iter().any(|e| e.to_string().contains(needle)),
+                        "`{text}` must refuse naming `{needle}`: {errors:?}"
+                    );
+                }
+                Err(error) => assert!(
+                    error.to_string().contains(needle),
+                    "`{text}` parse refusal must name `{needle}`: {error}"
+                ),
+            }
+        }
+    }
+
+    /// PCI card IDs accept both the legacy 4-hex domain and NVML's 8-hex form.
+    /// Matching uses numeric fields, so the two spellings name the same card and
+    /// a duplicate in either spelling refuses by name.
+    #[test]
+    fn pci_card_ids_accept_four_and_eight_hex_domains() {
+        assert_eq!(
+            parse_pci_bus_id("0000:01:00.0"),
+            parse_pci_bus_id("00000000:01:00.0")
+        );
+        assert!(parse_pci_bus_id("00000000:01:00.0").is_some());
+        assert!(parse_pci_bus_id("not-a-pci-id").is_none());
+
+        let valid = AppConfig::parse(
+            "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"00000000:01:00.0\"},{\"id\":\"0000:02:00.0\"}]}",
+        )
+        .expect("parses");
+        assert!(valid.validate().is_empty(), "{:?}", valid.validate());
+        assert!(
+            valid.gpu_card("0000:01:00.0").is_some(),
+            "the 4-hex spelling matches the configured 8-hex card"
+        );
+        assert_eq!(
+            valid.canonical_gpu_card_id("0000:01:00.0").as_deref(),
+            Some("00000000:01:00.0")
+        );
+
+        let duplicate = AppConfig::parse(
+            "{\"gpu_mode\":\"pool\",\"gpus\":[{\"id\":\"00000000:01:00.0\"},{\"id\":\"0000:01:00.0\"}]}",
+        )
+        .expect("parses");
+        let errors = duplicate.validate();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.to_string().contains("duplicate card id")),
+            "{errors:?}"
         );
     }
 

@@ -439,6 +439,34 @@ header.sh-header {
   align-self: end;
   padding-bottom: 0.2rem;
 }
+.sh-card-mem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.sh-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.sh-card-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--pico-card-border-color);
+  border-radius: 6px;
+  color: var(--pico-color);
+}
+.sh-card-booked {
+  font-size: 0.7rem;
+  color: var(--pico-muted-color);
+}
+.sh-card-mem > label {
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+  display: block;
+}
 
 .sh-bar { height: 10px; border-radius: 6px; background: var(--pico-card-border-color); overflow: hidden; position: relative; }
 .sh-bar > i { display: block; height: 100%; background: var(--sh-accent-solid); }

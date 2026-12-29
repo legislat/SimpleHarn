@@ -144,6 +144,7 @@ mod tests {
             serve_model: None,
             file: file.map(PathBuf::from),
             raw: BTreeMap::new(),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

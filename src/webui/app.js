@@ -331,6 +331,20 @@ function stateKey(status, models) {
   // attribution works (review F1): same volatile class, same presence-masking.
   masked.mem.attributed_gb =
     status.mem && status.mem.attributed_gb == null ? null : 1;
+  // Per-card samples drift like the legacy figures; keep each card's presence so
+  // a card becoming unavailable repaints, while a normal sample patch updates
+  // the existing bars in place.
+  if (Array.isArray(masked.mem.cards)) {
+    masked.mem.cards = masked.mem.cards.map((card) =>
+      card
+        ? {
+            ...card,
+            observed_used_gb: card.observed_used_gb == null ? null : 1,
+            attributed_gb: card.attributed_gb == null ? null : 1,
+          }
+        : card,
+    );
+  }
   if (Array.isArray(masked.slots)) {
     masked.slots = masked.slots.map((slot) => (slot ? { ...slot, idle_s: null } : slot));
   }
@@ -345,16 +359,111 @@ function patchVolatile(status) {
   for (const paint of volatilePainters) paint(mem);
 }
 
+// How a witness figure describes its attribution capability. Shared by the
+// legacy single bar and the per-card bars so both sentences stay identical.
+function attributionLabel(m) {
+  return m.attribution === "unavailable" ||
+    (m.attribution == null && m.attributed_gb == null) ||
+    (m.attribution !== "per_process" && m.attributed_gb == null)
+    ? "per-process attribution unavailable"
+    : m.attribution === "per_process" && m.attributed_gb == null
+      ? "per-process capable (card idle)"
+      : "attributed " + Number(m.attributed_gb).toFixed(1) + " GiB";
+}
+
 function renderMemory(status) {
   const mem = status.mem;
   const bars = [];
   volatilePainters = [];
+  // Pool mode carries one record per card. Render one honest bar per card and
+  // keep the legacy single bar when the server omits the array.
+  const cards = Array.isArray(mem.cards) ? mem.cards : null;
+  if (cards && cards.length > 0) {
+    for (const card of cards) {
+      const head = el("div", { class: "sh-card-head" });
+      head.append(
+        el(
+          "span",
+          { class: "sh-card-badge" },
+          text(`${card.id} · ${card.role || "compute"}`),
+        ),
+      );
+      if (card.booked_gb > 0) {
+        head.append(
+          el(
+            "span",
+            { class: "sh-card-booked" },
+            text(`booked ${card.booked_gb.toFixed(1)} GiB`),
+          ),
+        );
+      }
+      const unavailable =
+        card.observed_used_gb === null || card.observed_used_gb === undefined;
+      if (unavailable) {
+        const code = card.unavailable_code ? " (" + card.unavailable_code + ")" : "";
+        const note = el(
+          "div",
+          { class: "sh-mem-unavailable", role: "status" },
+          text("Card " + card.id + " memory unavailable" + code),
+        );
+        note.setAttribute("title", "source: " + (card.source || "unavailable"));
+        bars.push(
+          el("div", { class: "sh-card-mem", "data-card": card.id }, head, note),
+        );
+        continue;
+      }
+      const label = el("label", {});
+      const fill = el("i", {});
+      const hatch = el("u", { class: "sh-reserve" });
+      const paintCard = (m) => {
+        const current = Array.isArray(m.cards)
+          ? m.cards.find((entry) => entry.id === card.id)
+          : null;
+        if (!current || current.observed_used_gb == null) return;
+        const attribution = attributionLabel(current);
+        const booked =
+          current.booked_gb > 0
+            ? "; booked " + current.booked_gb.toFixed(1) + " GiB"
+            : "";
+        label.setAttribute(
+          "title",
+          `VRAM ${current.observed_used_gb.toFixed(1)} / ${current.total_gb.toFixed(0)} GiB (${current.source}; ${attribution}${booked}; hatched = ${current.reserve_gb.toFixed(1)} GiB reserve; card ${current.id}, ${current.role || "compute"})`,
+        );
+        label.replaceChildren(
+          text(
+            `VRAM ${current.observed_used_gb.toFixed(1)} / ${current.total_gb.toFixed(0)} GiB`,
+          ),
+        );
+        fill.setAttribute(
+          "style",
+          `width:${Math.min(100, (current.observed_used_gb / current.total_gb) * 100)}%`,
+        );
+        const reservePct = (current.reserve_gb / current.total_gb) * 100;
+        hatch.setAttribute(
+          "style",
+          `left:${(100 - reservePct).toFixed(2)}%;width:${reservePct.toFixed(2)}%`,
+        );
+      };
+      paintCard(mem);
+      volatilePainters.push(paintCard);
+      bars.push(
+        el(
+          "div",
+          { class: "sh-card-mem", "data-card": card.id },
+          head,
+          label,
+          el("div", { class: "sh-bar", "data-tone": "observed" }, fill, hatch),
+        ),
+      );
+    }
+  }
   // One bar, one truth: what the card itself reports. The ledger bar left with the
   // ledger (operator 2026-10-26) — nothing budgets against it any more, and two
   // bars showing two "VRAM used" numbers is how the 69.7-vs-1.8 GiB lie survived
   // a release. Hatched = the reserve band admission keeps clear; "booked" = loads
   // committed but not yet installed, which the card cannot have accounted for.
-  if (mem.observed_used_gb !== null && mem.observed_used_gb !== undefined) {
+  if ((!cards || cards.length === 0) &&
+      mem.observed_used_gb !== null && mem.observed_used_gb !== undefined) {
     // R1: the witness states its own attribution capability; the page prefers that
     // verdict over inferring it from a number happening to be absent (an idle card is
     // capable, a WDDM-degraded card is not — both show no attributed bytes). An
@@ -370,14 +479,7 @@ function renderMemory(status) {
     // fabricated zero. The same paint() words serve the first render and every
     // memory-only patch, so the two can never disagree.
     const paint = (m) => {
-      const attribution =
-        m.attribution === "unavailable" ||
-        (m.attribution == null && m.attributed_gb == null) ||
-        (m.attribution !== "per_process" && m.attributed_gb == null)
-          ? "per-process attribution unavailable"
-          : m.attribution === "per_process" && m.attributed_gb == null
-            ? "per-process capable (card idle)"
-            : "attributed " + Number(m.attributed_gb).toFixed(1) + " GiB";
+      const attribution = attributionLabel(m);
       const booked =
         m.booked_gb > 0 ? "; booked " + m.booked_gb.toFixed(1) + " GiB in flight" : "";
       const reported =
@@ -414,7 +516,8 @@ function renderMemory(status) {
   }
   // The witness is down: show no bar and no measured number. The configured
   // budget may still be useful, but it must read as configured, never observed.
-  if (mem.observed_used_gb === null || mem.observed_used_gb === undefined) {
+  if ((!cards || cards.length === 0) &&
+      (mem.observed_used_gb === null || mem.observed_used_gb === undefined)) {
     const configured =
       mem.configured_total_gb == null
         ? ""

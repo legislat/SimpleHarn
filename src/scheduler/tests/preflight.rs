@@ -198,6 +198,54 @@ fn selected_card(index: u32, uuid: Option<&str>) -> crate::gpu::SelectedGpu {
     }
 }
 
+/// A scripted pool witness that names one resolved card per stable ID.
+struct SelectedCardWitness(BTreeMap<String, crate::gpu::SelectedGpu>);
+
+#[async_trait::async_trait]
+impl crate::budget::VramWitness for SelectedCardWitness {
+    async fn sample(&self) -> Result<crate::budget::MemorySample, String> {
+        Err("scripted selected-card witness has no memory reading".to_string())
+    }
+
+    fn source(&self) -> String {
+        "scripted-selected-card".to_string()
+    }
+
+    fn selected_gpu_card(&self, card_id: &str) -> Option<crate::gpu::SelectedGpu> {
+        self.0.get(card_id).cloned()
+    }
+}
+
+fn pool_config() -> crate::config::AppConfig {
+    crate::config::AppConfig {
+        gpu_mode: crate::config::GpuMode::Pool,
+        gpus: vec![
+            crate::config::GpuCardConfig {
+                id: "GPU-a".to_string(),
+                role: crate::config::CardRole::Compute,
+                reserve_gb: None,
+                allow_inference: true,
+                enabled: true,
+            },
+            crate::config::GpuCardConfig {
+                id: "GPU-b".to_string(),
+                role: crate::config::CardRole::Compute,
+                reserve_gb: None,
+                allow_inference: true,
+                enabled: true,
+            },
+        ],
+        ..crate::config::AppConfig::default()
+    }
+}
+
+fn selected_card_witness(card_id: &str, index: u32) -> Arc<dyn crate::budget::VramWitness> {
+    Arc::new(SelectedCardWitness(BTreeMap::from([(
+        card_id.to_string(),
+        selected_card(index, Some(card_id)),
+    )])))
+}
+
 fn free_port() -> u16 {
     let picked = std::net::TcpListener::bind("127.0.0.1:0").expect("pick a free port");
     let port = picked.local_addr().expect("addr").port();
@@ -586,4 +634,231 @@ async fn the_bind_probe_never_binds_a_protected_port() {
     };
     assert_eq!(spawned.port, port);
     assert_eq!(runtime.spawns(), 1, "the protected skip is not a refusal");
+}
+
+/// Pool pinning resolves the job's target card, not the single-card witness
+/// answer. Falsifier: use `selected_gpu` and the environment pin names another
+/// card than the job's target.
+#[test]
+fn pool_launch_pins_process_children_to_the_target_card() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let port = free_port();
+    let (mut state, _runtime, _rx, job_id) =
+        preflight_state_with_witness(port, pool_config(), witness);
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let (spec, _entry) = state.preflight_spec(job_id).expect("mock spec renders");
+    let expected = if cfg!(unix) { "GPU-b" } else { "3" };
+    assert_eq!(
+        spec.env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+        Some(expected),
+        "the target card must reach CUDA_VISIBLE_DEVICES"
+    );
+    assert_eq!(
+        spec.env.get("CUDA_DEVICE_ORDER").map(String::as_str),
+        Some("PCI_BUS_ID")
+    );
+}
+
+/// A pool Ninfer launch rewrites its container device slot to the target card's
+/// resolved physical index. Falsifier: rewrite to index 0 or the single-card
+/// witness answer and the script names the wrong device.
+#[test]
+fn pool_ninfer_preflight_rewrites_the_script_to_the_target_card_index() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let adapter = Arc::new(StubAdapter {
+        engine: "ninfer",
+        script: Some(
+            "#!/usr/bin/env bash\n docker run --gpus '\"device=0,1\"' image\n".to_string(),
+        ),
+        container: Some("ninfer-x".to_string()),
+        rendered_profile: None,
+    }) as Arc<dyn EngineAdapter>;
+    let (mut state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "ninfer",
+        "ninfer-row",
+        &[],
+    );
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let (spec, _entry) = state
+        .preflight_spec(job_id)
+        .expect("the ninfer spec renders");
+    let script = spec.script.expect("ninfer spec carries the script");
+    assert!(
+        script.contains("--gpus '\"device=3\"'"),
+        "the target card index must replace the container device slot: {script}"
+    );
+    assert!(
+        !script.contains("device=0,1"),
+        "the old device list must be gone: {script}"
+    );
+}
+
+/// Pool mode refuses a Maya engine-side `gpu` selector that conflicts with
+/// harness placement instead of silently rewriting it. Falsifier: normalize the
+/// selector and this refusal never fires.
+#[test]
+fn pool_maya_nonzero_selector_refuses_as_an_engine_placement_conflict() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let profile = crate::engine::RenderedProfile {
+        engine: "maya",
+        text: r#"{"gpu": 1, "model_name": "maya-row"}"#.to_string(),
+    };
+    let adapter = Arc::new(StubAdapter {
+        engine: "maya",
+        script: None,
+        container: None,
+        rendered_profile: Some(profile),
+    }) as Arc<dyn EngineAdapter>;
+    let (mut state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "maya",
+        "maya-row",
+        &[],
+    );
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let error = state
+        .preflight_spec(job_id)
+        .expect_err("the engine-side selector conflicts with harness placement");
+    let text = error.to_string();
+    assert!(text.contains("maya_config.gpu"), "{text}");
+    assert!(text.contains("harness `gpu` placement"), "{text}");
+}
+
+/// A Maya row with a zero selector keeps the harness target-card pin in pool
+/// mode: the child sees only the target card as visible index 0.
+#[test]
+fn pool_maya_zero_selector_keeps_the_target_card_env_pin() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let profile = crate::engine::RenderedProfile {
+        engine: "maya",
+        text: r#"{"gpu": 0, "model_name": "maya-row"}"#.to_string(),
+    };
+    let adapter = Arc::new(StubAdapter {
+        engine: "maya",
+        script: None,
+        container: None,
+        rendered_profile: Some(profile),
+    }) as Arc<dyn EngineAdapter>;
+    let (mut state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "maya",
+        "maya-row",
+        &[],
+    );
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let (spec, _entry) = state
+        .preflight_spec(job_id)
+        .expect("the zero selector has no conflict");
+    let expected = if cfg!(unix) { "GPU-b" } else { "3" };
+    assert_eq!(
+        spec.env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+        Some(expected)
+    );
+}
+
+/// Pool mode refuses an engine-side placement key conflict at admission before
+/// any witness sample or eviction. Falsifier: ignore `engine_placement_conflict`
+/// and the strata row admits or dies at spawn instead of refusing by name.
+#[test]
+fn pool_admission_refuses_an_engine_placement_conflict_by_name() {
+    let witness = selected_card_witness("GPU-a", 0);
+    let port = free_port();
+    let (mut state, _runtime, _rx, job_id) =
+        preflight_state_with_witness(port, pool_config(), witness);
+    let flat = BTreeMap::from([
+        ("name".to_string(), "strata-row".to_string()),
+        ("engine".to_string(), "strata".to_string()),
+        ("strata_gpu".to_string(), "1".to_string()),
+        ("gpu".to_string(), "GPU-a".to_string()),
+        ("vram_gb".to_string(), "4".to_string()),
+    ]);
+    state.catalog = vec![ModelEntry::from_flat(&flat, "strata-row").expect("valid row")];
+    let error = state
+        .placement_refusal(&state.catalog[0].clone())
+        .expect("the engine-side pin conflicts");
+    assert!(error.1.to_string().contains("strata_gpu"), "{error:?}");
+    assert!(
+        error.1.to_string().contains("harness `gpu` placement"),
+        "{error:?}"
+    );
+    let _ = job_id;
+}
+
+/// A Maya `[0]` list selector is an already-zero selector and stays accepted in
+/// pool mode; the harness still pins the target card. Falsifier: reject every
+/// list in pool mode and this accepted leg fails.
+#[test]
+fn pool_maya_list_zero_selector_is_accepted() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let profile = crate::engine::RenderedProfile {
+        engine: "maya",
+        text: r#"{"gpu": [0], "model_name": "maya-row"}"#.to_string(),
+    };
+    let adapter = Arc::new(StubAdapter {
+        engine: "maya",
+        script: None,
+        container: None,
+        rendered_profile: Some(profile),
+    }) as Arc<dyn EngineAdapter>;
+    let (mut state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "maya",
+        "maya-row",
+        &[],
+    );
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let (spec, _entry) = state
+        .preflight_spec(job_id)
+        .expect("the [0] selector is already zero");
+    let expected = if cfg!(unix) { "GPU-b" } else { "3" };
+    assert_eq!(
+        spec.env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+        Some(expected)
+    );
+}
+
+/// Any Maya list other than `[0]` refuses in pool mode as an engine placement
+/// conflict. Falsifier: normalize the list and this refusal never fires.
+#[test]
+fn pool_maya_nonzero_list_selector_refuses_as_an_engine_placement_conflict() {
+    let witness = selected_card_witness("GPU-b", 3);
+    let profile = crate::engine::RenderedProfile {
+        engine: "maya",
+        text: r#"{"gpu": [0, 1], "model_name": "maya-row"}"#.to_string(),
+    };
+    let adapter = Arc::new(StubAdapter {
+        engine: "maya",
+        script: None,
+        container: None,
+        rendered_profile: Some(profile),
+    }) as Arc<dyn EngineAdapter>;
+    let (mut state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "maya",
+        "maya-row",
+        &[],
+    );
+    state.jobs.get_mut(&job_id).expect("seated job").card_id = Some("GPU-b".to_string());
+    let error = state
+        .preflight_spec(job_id)
+        .expect_err("a nonzero Maya list conflicts with harness placement");
+    let text = error.to_string();
+    assert!(text.contains("maya_config.gpu"), "{text}");
+    assert!(text.contains("harness `gpu` placement"), "{text}");
 }

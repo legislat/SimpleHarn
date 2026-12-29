@@ -719,6 +719,7 @@ mod tests {
             serve_model: Some("basalt-test".to_string()),
             file: None,
             raw: raw(&pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         };
         for (key, value) in overrides {
             if *key == "serve_model" {

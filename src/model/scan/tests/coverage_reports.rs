@@ -66,6 +66,7 @@ fn the_golden_yaml_covers_every_consumed_key_and_scans_unknown_key_free() {
              name: golden\n\
              model: mock://golden\n\
              category: WORK\n\
+             gpu: auto\n\
              is_embedding_model: false\n\
              vram_gb: 12\n\
              ram_gb: 9\n\

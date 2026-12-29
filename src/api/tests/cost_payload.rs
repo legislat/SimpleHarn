@@ -30,6 +30,7 @@ fn model_json_cpu_offload_agrees_with_the_engine() {
             ("cpu_offload".to_string(), cpu.to_string()),
             ("context".to_string(), "262144".to_string()),
         ]),
+        gpu: crate::model::GpuPlacement::Auto,
     };
     for truthy in ["true", "1", "on"] {
         assert_eq!(
@@ -90,6 +91,7 @@ fn the_fit_figure_rides_the_payload_only_as_the_gate_decides() {
             serve_model: None,
             file: None,
             raw: BTreeMap::new(),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     };
     let books = model_json(&row(Some(31.0)), None, false);
@@ -144,6 +146,7 @@ fn the_fit_validated_key_rides_only_a_fit_booked_row_the_session_validated() {
             serve_model: None,
             file: None,
             raw: BTreeMap::new(),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     };
     let validated = model_json(&fit_row(Some(31.0), None), None, true);
@@ -196,6 +199,7 @@ fn est_vram_gb_only_when_declared_and_measured_are_absent() {
         serve_model: None,
         file: None,
         raw: BTreeMap::new(),
+        gpu: crate::model::GpuPlacement::Auto,
     };
     let body = model_json(&entry, None, false);
     assert_eq!(body["est_vram_gb"], json!(23.0 * 1.15 + 2.0));

@@ -20,6 +20,82 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Boot witness wrapper: one single-card witness or the pool witness. It keeps
+/// the boot probe and priming methods concrete while exposing the shared
+/// [`VramWitness`] trait to the scheduler and API.
+enum BootWitness {
+    Single(Box<simpleharn::witness::NvmlWitness>),
+    Pool(Box<simpleharn::witness::NvmlPoolWitness>),
+}
+
+impl BootWitness {
+    fn prime(&self) {
+        match self {
+            BootWitness::Single(witness) => witness.prime(),
+            BootWitness::Pool(witness) => witness.prime(),
+        }
+    }
+
+    fn sample_boot(&self) -> Result<simpleharn::budget::MemorySample, String> {
+        match self {
+            BootWitness::Single(witness) => witness.sample_boot(),
+            BootWitness::Pool(witness) => witness.sample_boot(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl VramWitness for BootWitness {
+    async fn sample(&self) -> Result<simpleharn::budget::MemorySample, String> {
+        match self {
+            BootWitness::Single(witness) => witness.sample().await,
+            BootWitness::Pool(witness) => witness.sample().await,
+        }
+    }
+
+    fn source(&self) -> String {
+        match self {
+            BootWitness::Single(witness) => witness.source(),
+            BootWitness::Pool(witness) => witness.source(),
+        }
+    }
+
+    fn selected_gpu(&self) -> Option<simpleharn::gpu::SelectedGpu> {
+        match self {
+            BootWitness::Single(witness) => witness.selected_gpu(),
+            BootWitness::Pool(witness) => witness.selected_gpu(),
+        }
+    }
+
+    async fn sample_card(&self, card_id: &str) -> Result<simpleharn::budget::MemorySample, String> {
+        match self {
+            BootWitness::Single(witness) => witness.sample_card(card_id).await,
+            BootWitness::Pool(witness) => witness.sample_card(card_id).await,
+        }
+    }
+
+    fn selected_gpu_card(&self, card_id: &str) -> Option<simpleharn::gpu::SelectedGpu> {
+        match self {
+            BootWitness::Single(witness) => witness.selected_gpu_card(card_id),
+            BootWitness::Pool(witness) => witness.selected_gpu_card(card_id),
+        }
+    }
+
+    fn card_source(&self, card_id: &str) -> String {
+        match self {
+            BootWitness::Single(witness) => witness.card_source(card_id),
+            BootWitness::Pool(witness) => witness.card_source(card_id),
+        }
+    }
+
+    fn card_resolution_error(&self, card_id: &str) -> Option<String> {
+        match self {
+            BootWitness::Single(witness) => witness.card_resolution_error(card_id),
+            BootWitness::Pool(witness) => witness.card_resolution_error(card_id),
+        }
+    }
+}
+
 /// Whether a fatal boot error should hold the console open:
 /// true only when both console ends are real terminals AND the console window is
 /// visible. A double-clicked exe leaves its reason on screen; a redirected launch,
@@ -365,12 +441,19 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let witness = match config.gpu_mode {
-        config::GpuMode::SingleAuto => simpleharn::witness::NvmlWitness::new_auto(
-            config.vram_total_gb,
-            config.witness_tolerance_gb,
-            config.device_index,
-        ),
-        config::GpuMode::SingleManual => simpleharn::witness::NvmlWitness::new(config.device_index),
+        config::GpuMode::SingleAuto => {
+            BootWitness::Single(Box::new(simpleharn::witness::NvmlWitness::new_auto(
+                config.vram_total_gb,
+                config.witness_tolerance_gb,
+                config.device_index,
+            )))
+        }
+        config::GpuMode::SingleManual => BootWitness::Single(Box::new(
+            simpleharn::witness::NvmlWitness::new(config.device_index),
+        )),
+        config::GpuMode::Pool => BootWitness::Pool(Box::new(
+            simpleharn::witness::NvmlPoolWitness::from_config(&config),
+        )),
     };
     let witness = Arc::new(witness);
     // First-start materialization: with no config file,
@@ -702,7 +785,7 @@ fn first_run_target(config: &AppConfig) -> Option<PathBuf> {
 /// card total via the synchronous NVML-only witness leg (a wedged driver can park
 /// one blocking thread, never the boot), engine binary via PATH + the known dir.
 /// Each leg answers `None` on failure and logs why; callers degrade to defaults.
-async fn probe_system(witness: &Arc<simpleharn::witness::NvmlWitness>) -> firstrun::ProbeResults {
+async fn probe_system(witness: &Arc<BootWitness>) -> firstrun::ProbeResults {
     let probing = Arc::clone(witness);
     let total = match tokio::time::timeout(
         FIRST_RUN_PROBE_BUDGET,
@@ -2889,6 +2972,7 @@ Start Port    End Port
             serve_model: None,
             file: None,
             raw: Default::default(),
+            gpu: simpleharn::model::GpuPlacement::Auto,
         };
         let dir = simpleharn::testutil::temp_dir("banner");
         assert_eq!(

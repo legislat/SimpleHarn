@@ -202,6 +202,7 @@ async fn a_cpu_row_over_the_ram_floor_refuses_naming_its_numbers() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -304,6 +305,7 @@ async fn the_vram_planner_never_considers_or_blames_a_ram_occupant() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -399,6 +401,7 @@ async fn a_whole_gpu_row_never_sees_a_ram_resident_as_a_holder() {
         serve_id: None,
         measure: None,
         live_measured_gb: None,
+        card_id: None,
     };
     state.slots = vec![
         Slot {
@@ -1207,6 +1210,7 @@ fn the_two_ledgers_keep_their_rows_apart() {
         serve_id: None,
         measure: None,
         live_measured_gb: None,
+        card_id: None,
     };
     state.slots = vec![
         Slot {
@@ -1323,6 +1327,7 @@ async fn a_ram_replacement_credits_its_own_slot_once_and_pays_other_ram_loads() 
                     serve_id: None,
                     measure: None,
                     live_measured_gb: None,
+                    card_id: None,
                 }),
                 job: None,
             },
@@ -1431,6 +1436,7 @@ async fn a_ram_short_admission_evicts_the_yielding_ram_resident() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -1520,6 +1526,7 @@ async fn a_ram_short_admission_with_no_evictable_ram_resident_refuses_naming_hol
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -1624,6 +1631,7 @@ async fn the_ram_planner_never_considers_a_gpu_occupant_as_a_victim() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },

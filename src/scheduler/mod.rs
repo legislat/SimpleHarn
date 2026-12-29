@@ -37,7 +37,7 @@ pub use status::{SchedulerStatus, SlotStatus};
 pub use vocab::{transition_allowed, Command, JobId, SwapState};
 
 use crate::budget::Gibibytes;
-use crate::config::{AppConfig, CategoryId};
+use crate::config::{AppConfig, CategoryId, GpuCardConfig, GpuMode};
 use crate::engine::{EngineAdapter, EngineRuntime};
 use crate::model::scan::{Catalog, ScanError, ScanKind};
 use crate::model::ModelEntry;
@@ -202,6 +202,17 @@ struct Occupant {
     /// the same-slot release credit may only spend what THIS process proved it
     /// holds (DOCTRINE 12's provenance rule, projected not booked).
     live_measured_gb: Option<f64>,
+    /// Stable card identity this occupant occupies in pool mode. `None` keeps the
+    /// single-card ledger path.
+    card_id: Option<String>,
+}
+
+/// One configured pool card tracked by the actor.
+struct CardState {
+    config: GpuCardConfig,
+    /// Resolved NVML metadata once the witness names the card. `None` means the
+    /// card has not resolved yet or fails closed.
+    resolved: Option<crate::gpu::SelectedGpu>,
 }
 
 struct ActorState {
@@ -259,7 +270,7 @@ struct ActorState {
     /// are the two halves of that identity. The tool joins the key:
     /// rows served by different `llama_server_exe` binaries never share a
     /// figure, because each binary's sibling calculator minted its own.
-    fit_cache: HashMap<(PathBuf, u64), FitEntry>,
+    fit_cache: HashMap<(PathBuf, u64, Option<String>), FitEntry>,
     /// The version line each fit tool answered when its current cache was
     /// minted (one entry per tool, keyed by the tool itself). A tool
     /// absent from the map is never confirmed; a version change voids that
@@ -278,6 +289,8 @@ struct ActorState {
     /// only booking consequence a witness reading may ever have.
     fit_stamps: BTreeMap<String, (u64, bool)>,
     slots: Vec<Slot>,
+    /// Configured pool cards. Empty in single-card mode.
+    cards: Vec<CardState>,
     jobs: BTreeMap<JobId, Job>,
     /// Last proxy-side use per model (idle sweep input).
     last_used: HashMap<String, Instant>,
@@ -443,8 +456,9 @@ async fn actor_loop(mut state: ActorState, mut rx: mpsc::UnboundedReceiver<Actor
                 program,
                 model,
                 key,
+                card_id,
                 outcome,
-            } => state.on_fit_row_done(gen, &program, &model, key, outcome),
+            } => state.on_fit_row_done(gen, &program, &model, key, card_id.as_deref(), outcome),
             ActorMsg::MeasuredPersistFailed { model, data, file } => {
                 state.on_measured_persist_failed(&model, &data, file);
             }
@@ -512,6 +526,15 @@ impl ActorState {
                 });
             }
         }
+        let cards: Vec<CardState> = cfg
+            .gpus
+            .iter()
+            .cloned()
+            .map(|config| CardState {
+                config,
+                resolved: None,
+            })
+            .collect();
         ActorState {
             cfg,
             models_dir,
@@ -543,6 +566,7 @@ impl ActorState {
             fit_epoch: Arc::new(AtomicU64::new(0)),
             fit_stamps: BTreeMap::new(),
             slots,
+            cards,
             jobs: BTreeMap::new(),
             last_used: HashMap::new(),
             in_flight: HashMap::new(),
@@ -1056,6 +1080,72 @@ impl ActorState {
         )
     }
 
+    /// Whether the configured GPU mode pools cards.
+    fn pool_mode(&self) -> bool {
+        self.cfg.gpu_mode == GpuMode::Pool
+    }
+
+    /// The configured reserve for one card, with the global fallback.
+    fn card_reserve_gb(&self, card_id: &str) -> f64 {
+        self.cfg
+            .gpu_card(card_id)
+            .map_or(self.cfg.vram_reserve_gb, |card| {
+                self.cfg.card_reserve_gb(card)
+            })
+    }
+
+    /// Installed VRAM bookings on one card. CPU-resident occupants hold no card
+    /// bytes and never enter the card ledger.
+    fn card_ledger_sum(&self, card_id: &str) -> Gibibytes {
+        Gibibytes(
+            self.slots
+                .iter()
+                .filter_map(|slot| slot.occupant.as_ref())
+                .filter(|occupant| {
+                    occupant.ram_need.is_none() && occupant.card_id.as_deref() == Some(card_id)
+                })
+                .map(|occupant| occupant.need.0)
+                .sum(),
+        )
+    }
+
+    /// Admission in-flight bookings targeting one card. A job whose card is not
+    /// selected yet contributes nothing: auto placement chooses the card before
+    /// the admission decision.
+    fn card_in_flight_need(&self, card_id: &str, except: JobId) -> f64 {
+        self.jobs
+            .iter()
+            .filter(|(id, job)| {
+                **id != except
+                    && job.kind == JobKind::Load
+                    && !job.terminal
+                    && job.ram_need.is_none()
+                    && job.state.reserves_vram()
+                    && job.card_id.as_deref() == Some(card_id)
+            })
+            .map(|(_, job)| job.need.map_or(0.0, |need| need.0))
+            .sum()
+    }
+
+    /// Records the resolved NVML metadata for one configured card.
+    fn record_card_resolved(&mut self, card_id: &str, selected: crate::gpu::SelectedGpu) {
+        if let Some(card) = self
+            .cards
+            .iter_mut()
+            .find(|card| card.config.id.trim() == card_id)
+        {
+            card.resolved = Some(selected);
+        }
+    }
+
+    /// The actor's cached resolved card metadata, if any.
+    fn resolved_card(&self, card_id: &str) -> Option<&crate::gpu::SelectedGpu> {
+        self.cards
+            .iter()
+            .find(|card| card.config.id.trim() == card_id)
+            .and_then(|card| card.resolved.as_ref())
+    }
+
     /// GiB booked on the host RAM by installed CPU-resident residents — the
     /// RAM ladder's twin of [`Self::ledger_sum`], read only by the RAM gate
     /// leg and its refusal's `booked` figure. GPU residents never enter it
@@ -1140,7 +1230,7 @@ impl ActorState {
     ///
     /// The returned list names the releasing residents with their projected
     /// GiB for the park log (the wait names what it waits on).
-    fn releasing_vram_need(&self, except: JobId) -> (f64, Vec<String>) {
+    fn releasing_vram_need(&self, except: JobId, card_id: Option<&str>) -> (f64, Vec<String>) {
         let own_slot = self.jobs.get(&except).and_then(|job| job.slot);
         let mut total = 0.0;
         let mut models = Vec::new();
@@ -1160,6 +1250,7 @@ impl ActorState {
                 continue;
             };
             if occupant.ram_need.is_some()
+                || card_id.is_some_and(|card| occupant.card_id.as_deref() != Some(card))
                 || occupant.model != job.model
                 || !job
                     .victim
@@ -1306,6 +1397,8 @@ mod retention_tests {
             note: None,
             warnings: Vec::new(),
             slot: None,
+            card_id: None,
+            gpu_placement: crate::model::GpuPlacement::Auto,
             queue_fingerprint: None,
         }
     }
@@ -1333,6 +1426,7 @@ mod retention_tests {
             serve_id: Some(name.to_string()),
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }
     }
 

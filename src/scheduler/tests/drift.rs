@@ -806,6 +806,7 @@ fn a_cost_only_edit_never_moves_a_ram_resident_into_the_vram_ledger() {
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     }];

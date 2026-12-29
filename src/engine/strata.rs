@@ -1340,6 +1340,7 @@ mod tests {
             serve_model: Some("qwen3.8-flash-next".to_string()),
             file: None,
             raw: raw(pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

@@ -505,6 +505,7 @@ async fn a_fake_python_basalt_launch_serves_the_verified_id_end_to_end() {
             ("basalt_exe", engine_bin.to_str().expect("utf-8")),
             ("basalt_cwd", dir.to_str().expect("utf-8")),
         ]),
+        gpu: crate::model::GpuPlacement::Auto,
     };
     // Ephemeral loopback port: bind, read, release (the harness test rule: no
     // protected port, no fixed bind).
@@ -726,6 +727,7 @@ async fn a_fake_python_foreign_launch_serves_health_end_to_end() {
             ("foreign_args", "server.py, --bind, {host}, --lp, {port}"),
             ("foreign_readiness_flag", "loaded"),
         ]),
+        gpu: crate::model::GpuPlacement::Auto,
     };
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");

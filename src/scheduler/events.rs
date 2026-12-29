@@ -30,14 +30,25 @@ impl ActorState {
         let state = job.state;
         // The admission decision is witness-driven; every other step
         // matches its expected state.
-        if let Event::Admitted(card, ram) = event {
-            if state == SwapState::Admit {
-                self.finish_admit(job_id, card, ram);
-            } else {
-                tracing::warn!(%job_id, ?state, "stale admission sample ignored");
+        let event = match event {
+            Event::AdmittedCards(samples) => {
+                if state == SwapState::Admit {
+                    self.finish_admit_cards(job_id, samples);
+                } else {
+                    tracing::warn!(%job_id, ?state, "stale per-card admission samples ignored");
+                }
+                return;
             }
-            return;
-        }
+            Event::Admitted(card, ram) => {
+                if state == SwapState::Admit {
+                    self.finish_admit(job_id, card, ram);
+                } else {
+                    tracing::warn!(%job_id, ?state, "stale admission sample ignored");
+                }
+                return;
+            }
+            other => other,
+        };
         match (state, event) {
             (SwapState::Dispose, Event::Released(Ok(elapsed))) => {
                 self.release_samples.push(elapsed);
@@ -46,16 +57,28 @@ impl ActorState {
                 }
                 self.commit_victim_release(job_id);
                 if let Some(victim) = self.jobs.get(&job_id).and_then(|job| job.victim.clone()) {
-                    if let Some(job) = self.jobs.get_mut(&job_id) {
-                        job.released_cost += victim.cost;
-                        if victim.evicted {
-                            job.victims_released.push(victim.model.clone());
-                        } else {
-                            // The same-slot holder's booked need is already inside
-                            // `free_at_admit`. Crediting the same release there again
-                            // is a double count, so it rides a separate accumulator.
-                            job.holder_released_cost += victim.cost;
+                    let job_card = self.jobs.get(&job_id).and_then(|job| job.card_id.clone());
+                    let same_card = job_card.is_none() || victim.card_id == job_card;
+                    if same_card {
+                        if let Some(job) = self.jobs.get_mut(&job_id) {
+                            job.released_cost += victim.cost;
+                            if victim.evicted {
+                                job.victims_released.push(victim.model.clone());
+                            } else {
+                                // The same-slot holder's booked need is already inside
+                                // `free_at_admit`. Crediting the same release there again
+                                // is a double count, so it rides a separate accumulator.
+                                job.holder_released_cost += victim.cost;
+                            }
                         }
+                    } else {
+                        tracing::info!(
+                            %job_id,
+                            victim = %victim.model,
+                            victim_card = ?victim.card_id,
+                            target_card = ?job_card,
+                            "victim on another card supplies no credit to the target card"
+                        );
                     }
                 }
                 let job_kind = match self.jobs.get(&job_id).map(|job| job.kind) {
@@ -310,6 +333,7 @@ impl ActorState {
             pid: 0,
         };
         let serve_id = discovered_id;
+        let target_card = self.jobs.get(&job_id).and_then(|job| job.card_id.clone());
         if serve_id.is_none() {
             tracing::warn!(
                 %job_id,
@@ -339,7 +363,9 @@ impl ActorState {
                 .slots
                 .iter()
                 .filter_map(|s| s.occupant.as_ref())
-                .filter(|o| o.model != job_model)
+                .filter(|o| {
+                    o.model != job_model && (target_card.is_none() || o.card_id == target_card)
+                })
                 .map(|o| o.need.0)
                 .sum();
             if let Some(job) = self.jobs.get_mut(&job_id) {
@@ -368,6 +394,7 @@ impl ActorState {
                     serve_id: serve_id.clone(),
                     measure: None,
                     live_measured_gb: None,
+                    card_id: target_card.clone(),
                 });
             } else {
                 self.finish(
@@ -403,6 +430,7 @@ impl ActorState {
             ticket: ticket.clone(),
             container: job.container.clone(),
             engine: job.engine.clone(),
+            card_id: job.card_id.clone(),
         });
         // A CPU-resident resident walks the RAM ladder's own sampler instead
         // of the card witness one:
@@ -479,7 +507,7 @@ impl ActorState {
                     if tokio::time::Instant::now() >= deadline {
                         return;
                     }
-                    match witness.sample().await {
+                    match witness.sample_for_card(ctx.card_id.as_deref()).await {
                         Ok(sample) => {
                             // `free_gib()` clamps, so a NaN or nonsense reading would
                             // otherwise arrive as "the model took the whole card" and

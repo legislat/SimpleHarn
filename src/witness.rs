@@ -11,6 +11,7 @@
 
 use crate::budget::{attribution_from_processes, parse_smi_sample, MemorySample, VramWitness};
 use async_trait::async_trait;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ enum SelectionMode {
         tolerance_gb: f64,
         fallback_device_index: u32,
     },
+    /// Resolve one configured stable card ID from inventory and sample that card.
+    Named { card_id: String },
 }
 
 /// A scripted or injected inventory probe for tests and alternative hosts.
@@ -140,6 +143,20 @@ impl NvmlWitness {
         )
     }
 
+    /// Creates a witness for one configured pool card ID.
+    ///
+    /// The ID is a GPU UUID or PCI bus ID. Inventory resolution is lazy and
+    /// logged once. A missing card fails closed: every sample errors and engine
+    /// pinning refuses the target.
+    pub fn new_named(card_id: impl Into<String>) -> Self {
+        Self::with_mode(
+            SelectionMode::Named {
+                card_id: card_id.into(),
+            },
+            None,
+        )
+    }
+
     fn with_mode(mode: SelectionMode, inventory: Option<InventoryProbe>) -> Self {
         NvmlWitness {
             mode,
@@ -212,6 +229,51 @@ impl NvmlWitness {
                                  device_index"
                             );
                             crate::gpu::SelectedGpu::fallback(*fallback_device_index)
+                        }
+                    }
+                }
+                SelectionMode::Named { card_id } => {
+                    let inventory = match &self.inventory {
+                        Some(probe) => probe(),
+                        None => match self.nvml() {
+                            Some(nvml) => crate::gpu::probe_nvml(nvml),
+                            None => Err("NVML unavailable".to_string()),
+                        },
+                    };
+                    match inventory {
+                        Ok(cards) => {
+                            let wanted = card_id.trim();
+                            if let Some(card) = cards.iter().find(|card| {
+                                crate::config::card_ids_equal(&card.uuid, wanted)
+                                    || crate::config::card_ids_equal(&card.pci_bus_id, wanted)
+                            }) {
+                                let selected = crate::gpu::SelectedGpu::from_card(card.clone());
+                                tracing::info!(
+                                    card_id = %card_id,
+                                    index = selected.index,
+                                    uuid = ?selected.uuid,
+                                    pci_bus_id = ?selected.pci_bus_id,
+                                    name = ?selected.name,
+                                    total_gib = ?selected.total_gib,
+                                    "pool card resolved from inventory"
+                                );
+                                selected
+                            } else {
+                                tracing::warn!(
+                                    card_id = %card_id,
+                                    "configured card id was not found in the GPU inventory; \
+                                     the witness fails closed for this card"
+                                );
+                                crate::gpu::SelectedGpu::fallback(u32::MAX)
+                            }
+                        }
+                        Err(reason) => {
+                            tracing::warn!(
+                                card_id = %card_id,
+                                reason = %reason,
+                                "GPU inventory unavailable; the configured pool card fails closed"
+                            );
+                            crate::gpu::SelectedGpu::fallback(u32::MAX)
                         }
                     }
                 }
@@ -396,6 +458,292 @@ impl VramWitness for NvmlWitness {
                     Some((Instant::now(), reason.clone()));
                 Err(reason)
             }
+        }
+    }
+}
+
+/// Pool-mode witness: one named NVML witness per configured card.
+///
+/// `sample()` refuses because aggregate free VRAM is never an admission budget.
+/// `sample_card(id)` reads the named card through NVML or the `nvidia-smi`
+/// fallback at that card's resolved physical index. A configured ID that the
+/// inventory does not resolve fails closed.
+pub struct NvmlPoolWitness {
+    cards: BTreeMap<String, Arc<NvmlWitness>>,
+    /// Per-configured-ID resolution results, cached once. Missing cards and
+    /// duplicate physical-card aliases fail closed for their own entries only.
+    resolved: OnceLock<BTreeMap<String, Result<crate::gpu::SelectedGpu, String>>>,
+}
+
+impl NvmlPoolWitness {
+    /// Builds the production pool witness from the config's enabled card IDs.
+    ///
+    /// Disabled cards stay out of the witness map, so a disabled alias cannot
+    /// resolve as a duplicate of an enabled physical card. Production calls this
+    /// constructor; tests use it to pin the enabled-only wiring.
+    #[must_use]
+    pub fn from_config(config: &crate::config::AppConfig) -> Self {
+        Self::new(config.pool_enabled_card_ids())
+    }
+
+    /// Builds one named witness per configured card ID. No driver call happens
+    /// here; each card resolves lazily on first use.
+    pub fn new(card_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let cards = card_ids
+            .into_iter()
+            .map(|card_id| {
+                let card_id = card_id.into();
+                (card_id.clone(), Arc::new(NvmlWitness::new_named(card_id)))
+            })
+            .collect();
+        Self {
+            cards,
+            resolved: OnceLock::new(),
+        }
+    }
+
+    /// Builds a pool witness with an injected inventory probe.
+    ///
+    /// This seam lets tests exercise duplicate-ID and missing-card resolution
+    /// without a driver. Production uses [`Self::new`] and resolves NVML lazily.
+    pub fn new_with_inventory(
+        card_ids: impl IntoIterator<Item = impl Into<String>>,
+        inventory: impl Fn() -> Result<Vec<crate::gpu::GpuCard>, String> + Send + Sync + 'static,
+    ) -> Self {
+        let probe: InventoryProbe = Arc::new(inventory);
+        let cards = card_ids
+            .into_iter()
+            .map(|card_id| {
+                let card_id = card_id.into();
+                (
+                    card_id.clone(),
+                    Arc::new(NvmlWitness::with_mode(
+                        SelectionMode::Named { card_id },
+                        Some(Arc::clone(&probe)),
+                    )),
+                )
+            })
+            .collect();
+        Self {
+            cards,
+            resolved: OnceLock::new(),
+        }
+    }
+
+    /// Resolves every configured card ID to one physical card once.
+    ///
+    /// Each configured ID carries its own result. A missing or unresolved card
+    /// fails closed for that entry only, so healthy cards stay usable. Two
+    /// configured IDs that resolve to the same NVML index or UUID refuse those
+    /// alias entries and name both configured IDs; healthy unrelated cards keep
+    /// their resolved entries.
+    #[must_use]
+    pub fn resolve_card_map(&self) -> BTreeMap<String, Result<crate::gpu::SelectedGpu, String>> {
+        self.resolved_cards().clone()
+    }
+
+    fn resolved_cards(&self) -> &BTreeMap<String, Result<crate::gpu::SelectedGpu, String>> {
+        self.resolved
+            .get_or_init(|| self.resolve_card_map_uncached())
+    }
+
+    fn resolve_card_map_uncached(
+        &self,
+    ) -> BTreeMap<String, Result<crate::gpu::SelectedGpu, String>> {
+        let mut resolved: BTreeMap<String, Result<crate::gpu::SelectedGpu, String>> =
+            BTreeMap::new();
+        let mut ok_cards: Vec<(String, crate::gpu::SelectedGpu)> = Vec::new();
+        for (card_id, witness) in &self.cards {
+            match witness.selected_gpu() {
+                Some(selected) if !selected.fallback => {
+                    resolved.insert(card_id.clone(), Ok(selected.clone()));
+                    ok_cards.push((card_id.clone(), selected));
+                }
+                Some(_) => {
+                    resolved.insert(
+                        card_id.clone(),
+                        Err(format!(
+                            "configured card `{card_id}` is not present in the GPU inventory; \
+                             this card fails closed"
+                        )),
+                    );
+                }
+                None => {
+                    resolved.insert(
+                        card_id.clone(),
+                        Err(format!(
+                            "configured card `{card_id}` did not resolve; this card fails closed"
+                        )),
+                    );
+                }
+            }
+        }
+        let mut by_index: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        let mut by_uuid: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (card_id, selected) in &ok_cards {
+            by_index
+                .entry(selected.index)
+                .or_default()
+                .push(card_id.clone());
+            if let Some(uuid) = selected
+                .uuid
+                .as_deref()
+                .map(str::trim)
+                .filter(|uuid| !uuid.is_empty())
+            {
+                by_uuid
+                    .entry(uuid.to_string())
+                    .or_default()
+                    .push(card_id.clone());
+            }
+        }
+        let names = |ids: &[String]| match ids {
+            [a, b] => format!("`{a}` and `{b}`"),
+            _ => ids
+                .iter()
+                .map(|id| format!("`{id}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        for (index, ids) in &by_index {
+            if ids.len() > 1 {
+                let message = format!(
+                    "configured card IDs {} resolve to the same physical GPU card \
+                     (NVML index {index}); the pool refuses duplicate card bindings",
+                    names(ids)
+                );
+                for card_id in ids {
+                    resolved.insert(card_id.clone(), Err(message.clone()));
+                }
+            }
+        }
+        for (uuid, ids) in &by_uuid {
+            if ids.len() > 1 && ids.iter().all(|id| matches!(resolved.get(id), Some(Ok(_)))) {
+                let message = format!(
+                    "configured card IDs {} resolve to the same GPU UUID `{uuid}`; \
+                     the pool refuses duplicate card bindings",
+                    names(ids)
+                );
+                for card_id in ids {
+                    resolved.insert(card_id.clone(), Err(message.clone()));
+                }
+            }
+        }
+        resolved
+    }
+
+    /// Resolves every configured card and pays the lazy NVML init off the boot
+    /// path. Missing cards stay fail-closed on later samples.
+    pub fn prime(&self) {
+        for witness in self.cards.values() {
+            witness.prime();
+        }
+        for (card_id, result) in self.resolved_cards() {
+            if let Err(error) = result {
+                tracing::warn!(
+                    card_id = %card_id,
+                    error = %error,
+                    "configured pool card resolution refused"
+                );
+            }
+        }
+    }
+
+    /// Configured card IDs in stable order.
+    #[must_use]
+    pub fn card_ids(&self) -> Vec<String> {
+        self.cards.keys().cloned().collect()
+    }
+
+    /// Finds the configured ID and witness by exact ID or normalized PCI fields.
+    fn configured_card(&self, card_id: &str) -> Option<(&String, &Arc<NvmlWitness>)> {
+        self.cards
+            .iter()
+            .find(|(key, _)| crate::config::card_ids_equal(key, card_id))
+    }
+
+    /// Synchronous boot probe for the first configured card. It runs the
+    /// NVML-only leg and never spawns `nvidia-smi`.
+    pub fn sample_boot(&self) -> Result<MemorySample, String> {
+        let resolved = self.resolved_cards();
+        let mut first_error = None;
+        for (card_id, witness) in &self.cards {
+            match resolved.get(card_id) {
+                Some(Ok(_)) => return witness.sample_boot(),
+                Some(Err(error)) if first_error.is_none() => {
+                    first_error = Some(error.clone());
+                }
+                Some(Err(_)) => {}
+                None => {}
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "pool witness has no configured cards".to_string()))
+    }
+}
+
+#[async_trait]
+impl VramWitness for NvmlPoolWitness {
+    fn source(&self) -> String {
+        if self
+            .cards
+            .values()
+            .any(|witness| witness.source() != "NVML")
+        {
+            "nvidia-smi (fallback)".to_string()
+        } else {
+            "NVML".to_string()
+        }
+    }
+
+    fn selected_gpu(&self) -> Option<crate::gpu::SelectedGpu> {
+        None
+    }
+
+    async fn sample(&self) -> Result<MemorySample, String> {
+        Err(
+            "pool witness samples named cards only; aggregate free VRAM is not admission truth"
+                .to_string(),
+        )
+    }
+
+    async fn sample_card(&self, card_id: &str) -> Result<MemorySample, String> {
+        let Some((configured_id, witness)) = self.configured_card(card_id) else {
+            return Err(format!(
+                "configured card `{card_id}` has no witness; the pool refuses unknown cards"
+            ));
+        };
+        match self.resolved_cards().get(configured_id) {
+            Some(Ok(_)) => witness.sample().await,
+            Some(Err(error)) => Err(error.clone()),
+            None => Err(format!(
+                "configured card `{card_id}` has no resolution result; the pool fails closed"
+            )),
+        }
+    }
+
+    fn selected_gpu_card(&self, card_id: &str) -> Option<crate::gpu::SelectedGpu> {
+        let (configured_id, _) = self.configured_card(card_id)?;
+        match self.resolved_cards().get(configured_id) {
+            Some(Ok(selected)) => Some(selected.clone()),
+            _ => None,
+        }
+    }
+
+    fn card_source(&self, card_id: &str) -> String {
+        let Some((configured_id, witness)) = self.configured_card(card_id) else {
+            return "unavailable".to_string();
+        };
+        if !matches!(self.resolved_cards().get(configured_id), Some(Ok(_))) {
+            return "unavailable".to_string();
+        }
+        witness.source()
+    }
+
+    fn card_resolution_error(&self, card_id: &str) -> Option<String> {
+        let (configured_id, _) = self.configured_card(card_id)?;
+        match self.resolved_cards().get(configured_id) {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
         }
     }
 }
@@ -968,6 +1316,372 @@ mod tests {
         assert!(
             witness.sample_boot().is_err(),
             "the boot probe must refuse the same index, not probe GPU 0"
+        );
+    }
+
+    /// A named pool witness resolves its configured UUID/PCI card from inventory
+    /// and never borrows another card. Falsifier: fall back to index 0 or ignore
+    /// the configured ID and the selected-card asserts fail.
+    #[test]
+    fn named_witness_resolves_the_configured_card_from_inventory() {
+        let cards = vec![
+            crate::gpu::GpuCard {
+                index: 0,
+                uuid: "GPU-display".to_string(),
+                pci_bus_id: "0000:01:00.0".to_string(),
+                name: "display".to_string(),
+                total_gib: 16.0,
+                display_active: Some(true),
+                display_connected: Some(true),
+            },
+            crate::gpu::GpuCard {
+                index: 1,
+                uuid: "GPU-compute".to_string(),
+                pci_bus_id: "0000:02:00.0".to_string(),
+                name: "compute".to_string(),
+                total_gib: 72.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+        ];
+        let cards_for_compute = cards.clone();
+        let witness = NvmlWitness::with_mode(
+            SelectionMode::Named {
+                card_id: "GPU-compute".to_string(),
+            },
+            Some(Arc::new(move || Ok(cards_for_compute.clone()))),
+        );
+        let selected = witness.selected_gpu().expect("named witness answers");
+        assert_eq!(selected.index, 1);
+        assert_eq!(selected.uuid.as_deref(), Some("GPU-compute"));
+        assert_eq!(selected.pci_bus_id.as_deref(), Some("0000:02:00.0"));
+        assert_eq!(selected.total_gib, Some(72.0));
+        assert!(!selected.fallback);
+
+        let cards_for_pci = cards.clone();
+        let by_pci = NvmlWitness::with_mode(
+            SelectionMode::Named {
+                card_id: "0000:01:00.0".to_string(),
+            },
+            Some(Arc::new(move || Ok(cards_for_pci.clone()))),
+        );
+        let selected = by_pci.selected_gpu().expect("PCI id resolves");
+        assert_eq!(selected.index, 0);
+        assert_eq!(selected.uuid.as_deref(), Some("GPU-display"));
+    }
+
+    /// NVML reports the full 8-hex PCI domain; both 8-hex and 4-hex spellings
+    /// resolve the inventory card by numeric fields. Falsifier: exact string
+    /// comparison rejects the 4-hex alias or fails to resolve the NVML form.
+    #[test]
+    fn named_witness_resolves_eight_hex_pci_bus_id_and_its_four_hex_alias() {
+        let cards = vec![crate::gpu::GpuCard {
+            index: 0,
+            uuid: "GPU-pci".to_string(),
+            pci_bus_id: "00000000:01:00.0".to_string(),
+            name: "pci-card".to_string(),
+            total_gib: 16.0,
+            display_active: Some(false),
+            display_connected: Some(false),
+        }];
+        for wanted in ["00000000:01:00.0", "0000:01:00.0"] {
+            let cards = cards.clone();
+            let witness = NvmlWitness::with_mode(
+                SelectionMode::Named {
+                    card_id: wanted.to_string(),
+                },
+                Some(Arc::new(move || Ok(cards.clone()))),
+            );
+            let selected = witness.selected_gpu().expect("PCI lookup answers");
+            assert_eq!(selected.index, 0, "{wanted}");
+            assert_eq!(selected.uuid.as_deref(), Some("GPU-pci"), "{wanted}");
+            assert_eq!(
+                selected.pci_bus_id.as_deref(),
+                Some("00000000:01:00.0"),
+                "{wanted}"
+            );
+            assert!(!selected.fallback, "{wanted}");
+        }
+    }
+
+    /// A configured card missing from inventory fails closed instead of falling
+    /// back to GPU 0. Falsifier: fall back to the legacy index and this assert
+    /// sees a usable card.
+    #[test]
+    fn named_witness_missing_card_fails_closed() {
+        let cards = vec![crate::gpu::GpuCard {
+            index: 0,
+            uuid: "GPU-present".to_string(),
+            pci_bus_id: "0000:01:00.0".to_string(),
+            name: "present".to_string(),
+            total_gib: 16.0,
+            display_active: None,
+            display_connected: None,
+        }];
+        let witness = NvmlWitness::with_mode(
+            SelectionMode::Named {
+                card_id: "GPU-missing".to_string(),
+            },
+            Some(Arc::new(move || Ok(cards.clone()))),
+        );
+        let selected = witness.selected_gpu().expect("selection still answers");
+        assert!(selected.fallback, "a missing card is marked unresolved");
+        assert_eq!(selected.index, u32::MAX, "no other card is borrowed");
+        assert!(selected.uuid.is_none());
+    }
+
+    /// The pool witness refuses an aggregate sample and names no single card.
+    /// Falsifier: return a summed free figure and this assert fails.
+    #[test]
+    fn pool_witness_refuses_an_aggregate_sample() {
+        let witness = NvmlPoolWitness::new(["GPU-a", "GPU-b"]);
+        assert_eq!(witness.card_ids(), vec!["GPU-a", "GPU-b"]);
+        assert!(witness.selected_gpu().is_none());
+        let outcome = tokio::runtime::Runtime::new()
+            .expect("test runtime")
+            .block_on(witness.sample());
+        assert!(
+            outcome.is_err(),
+            "the pool witness never returns aggregate free VRAM"
+        );
+    }
+
+    /// Seed one card witness's short-lived cache with a fake reading so the
+    /// pool's healthy-card sample leg runs without a driver.
+    fn seed_pool_card_sample(pool: &NvmlPoolWitness, card_id: &str, used_gib: f64) {
+        let witness = pool.cards.get(card_id).expect("configured witness");
+        *witness.cache.lock().expect("witness cache lock") = Some((
+            Instant::now(),
+            MemorySample {
+                total_gib: 72.0,
+                used_gib,
+                processes: Vec::new(),
+                attribution: crate::budget::AttributionQuality::Unavailable,
+            },
+        ));
+    }
+
+    /// A missing configured card fails closed for that entry only; the healthy
+    /// card stays sampleable and selectable. Falsifier: make the missing card
+    /// poison the whole pool map and the healthy sample/selection asserts fail.
+    #[test]
+    fn pool_witness_missing_card_fails_closed_per_card_and_healthy_card_samples() {
+        let inventory_cards = vec![crate::gpu::GpuCard {
+            index: 1,
+            uuid: "GPU-healthy".to_string(),
+            pci_bus_id: "00000000:02:00.0".to_string(),
+            name: "healthy-card".to_string(),
+            total_gib: 72.0,
+            display_active: Some(false),
+            display_connected: Some(false),
+        }];
+        let witness =
+            NvmlPoolWitness::new_with_inventory(["GPU-missing", "GPU-healthy"], move || {
+                Ok(inventory_cards.clone())
+            });
+        let map = witness.resolve_card_map();
+        let missing = map
+            .get("GPU-missing")
+            .expect("missing card has an entry")
+            .as_ref()
+            .expect_err("the missing card fails closed");
+        assert!(missing.contains("`GPU-missing`"), "{missing}");
+        assert!(missing.contains("fails closed"), "{missing}");
+        let healthy = map
+            .get("GPU-healthy")
+            .expect("healthy card has an entry")
+            .as_ref()
+            .expect("the healthy card resolves");
+        assert_eq!(healthy.index, 1);
+        assert!(witness.selected_gpu_card("GPU-missing").is_none());
+        assert!(witness.selected_gpu_card("GPU-healthy").is_some());
+        assert_eq!(witness.card_source("GPU-missing"), "unavailable");
+        assert_ne!(witness.card_source("GPU-healthy"), "unavailable");
+        assert!(
+            witness
+                .card_resolution_error("GPU-missing")
+                .is_some_and(|reason| reason.contains("GPU-missing")),
+            "the missing card exposes its per-card error"
+        );
+        assert!(witness.card_resolution_error("GPU-healthy").is_none());
+        seed_pool_card_sample(&witness, "GPU-healthy", 10.0);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let sample = runtime
+            .block_on(witness.sample_card("GPU-healthy"))
+            .expect("the healthy card still samples");
+        assert_eq!(sample.total_gib, 72.0);
+        assert_eq!(sample.used_gib, 10.0);
+        let missing_sample = runtime
+            .block_on(witness.sample_card("GPU-missing"))
+            .expect_err("the missing card samples fail closed");
+        assert!(missing_sample.contains("`GPU-missing`"), "{missing_sample}");
+    }
+
+    /// Two configured aliases for one physical card refuse those alias entries
+    /// and name both configured IDs; a healthy unrelated third card still
+    /// resolves and samples. Falsifier: poison the whole pool map and the
+    /// healthy card's sample/selection asserts fail.
+    #[test]
+    fn pool_witness_duplicate_alias_pair_refuses_aliases_and_keeps_healthy_third_card() {
+        let inventory_cards = vec![
+            crate::gpu::GpuCard {
+                index: 0,
+                uuid: "GPU-x".to_string(),
+                pci_bus_id: "00000000:01:00.0".to_string(),
+                name: "shared-card".to_string(),
+                total_gib: 16.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+            crate::gpu::GpuCard {
+                index: 1,
+                uuid: "GPU-healthy".to_string(),
+                pci_bus_id: "00000000:02:00.0".to_string(),
+                name: "healthy-card".to_string(),
+                total_gib: 72.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+        ];
+        let witness = NvmlPoolWitness::new_with_inventory(
+            ["GPU-x", "0000:01:00.0", "GPU-healthy"],
+            move || Ok(inventory_cards.clone()),
+        );
+        let map = witness.resolve_card_map();
+        for alias in ["GPU-x", "0000:01:00.0"] {
+            let error = map
+                .get(alias)
+                .expect("alias has an entry")
+                .as_ref()
+                .expect_err("the duplicate alias refuses");
+            assert!(error.contains("`GPU-x`"), "{error}");
+            assert!(error.contains("`0000:01:00.0`"), "{error}");
+            assert!(error.contains("duplicate"), "{error}");
+            assert!(error.contains("NVML index 0"), "{error}");
+            assert!(
+                witness
+                    .card_resolution_error(alias)
+                    .is_some_and(|reason| reason.contains("GPU-x")),
+                "the alias exposes the duplicate error"
+            );
+        }
+        let healthy = map
+            .get("GPU-healthy")
+            .expect("healthy card has an entry")
+            .as_ref()
+            .expect("the healthy third card resolves");
+        assert_eq!(healthy.index, 1);
+        assert!(witness.selected_gpu_card("GPU-x").is_none());
+        assert!(witness.selected_gpu_card("0000:01:00.0").is_none());
+        assert!(witness.selected_gpu_card("GPU-healthy").is_some());
+        assert!(witness.card_resolution_error("GPU-healthy").is_none());
+        seed_pool_card_sample(&witness, "GPU-healthy", 11.0);
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        assert_eq!(
+            runtime
+                .block_on(witness.sample_card("GPU-healthy"))
+                .expect("the healthy third card still samples")
+                .used_gib,
+            11.0
+        );
+        let alias_error = runtime
+            .block_on(witness.sample_card("GPU-x"))
+            .expect_err("sampling a duplicate alias fails closed");
+        assert!(alias_error.contains("`GPU-x`"), "{alias_error}");
+        assert!(alias_error.contains("`0000:01:00.0`"), "{alias_error}");
+    }
+
+    /// The production pool-witness constructor excludes a disabled alias. The
+    /// enabled card stays resolvable, so the disabled alias cannot become a
+    /// duplicate of the enabled physical card. Falsifier: regress the production
+    /// constructor to raw configured IDs and the disabled alias enters the map
+    /// and poisons the enabled card.
+    #[test]
+    fn pool_witness_map_excludes_disabled_card_ids() {
+        let cfg = crate::config::AppConfig {
+            gpu_mode: crate::config::GpuMode::Pool,
+            gpus: vec![
+                crate::config::GpuCardConfig {
+                    id: "GPU-a".to_string(),
+                    role: crate::config::CardRole::Compute,
+                    reserve_gb: None,
+                    allow_inference: true,
+                    enabled: true,
+                },
+                crate::config::GpuCardConfig {
+                    id: "GPU-b".to_string(),
+                    role: crate::config::CardRole::Compute,
+                    reserve_gb: None,
+                    allow_inference: true,
+                    enabled: true,
+                },
+                crate::config::GpuCardConfig {
+                    // Disabled alias of the enabled GPU-a physical card.
+                    id: "00000000:01:00.0".to_string(),
+                    role: crate::config::CardRole::Compute,
+                    reserve_gb: None,
+                    allow_inference: true,
+                    enabled: false,
+                },
+            ],
+            ..crate::config::AppConfig::default()
+        };
+        assert!(cfg.validate().is_empty(), "{:?}", cfg.validate());
+        let production = NvmlPoolWitness::from_config(&cfg);
+        assert_eq!(
+            production.card_ids(),
+            vec!["GPU-a", "GPU-b"],
+            "the production constructor must exclude the disabled alias"
+        );
+        assert!(
+            !production
+                .card_ids()
+                .contains(&"00000000:01:00.0".to_string()),
+            "the disabled alias is not part of the witness map"
+        );
+        // Resolve the production-filtered IDs against a fake inventory: the
+        // enabled GPU-a card must stay healthy even though the disabled alias
+        // names the same physical card.
+        let filtered_ids = production.card_ids();
+        let inventory_cards = vec![
+            crate::gpu::GpuCard {
+                index: 0,
+                uuid: "GPU-a".to_string(),
+                pci_bus_id: "00000000:01:00.0".to_string(),
+                name: "a".to_string(),
+                total_gib: 16.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+            crate::gpu::GpuCard {
+                index: 1,
+                uuid: "GPU-b".to_string(),
+                pci_bus_id: "00000000:02:00.0".to_string(),
+                name: "b".to_string(),
+                total_gib: 72.0,
+                display_active: Some(false),
+                display_connected: Some(false),
+            },
+        ];
+        let witness =
+            NvmlPoolWitness::new_with_inventory(filtered_ids, move || Ok(inventory_cards.clone()));
+        let map = witness.resolve_card_map();
+        let resolved_a = map
+            .get("GPU-a")
+            .expect("enabled card has an entry")
+            .as_ref()
+            .expect("enabled card stays resolvable with the disabled alias excluded");
+        assert_eq!(resolved_a.index, 0);
+        assert!(map.get("GPU-b").is_some_and(|result| result.is_ok()));
+        assert!(!map.contains_key("00000000:01:00.0"));
+        assert!(witness.selected_gpu_card("GPU-a").is_some());
+        assert!(witness.selected_gpu_card("00000000:01:00.0").is_none());
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        assert!(
+            runtime
+                .block_on(witness.sample_card("00000000:01:00.0"))
+                .is_err(),
+            "a disabled card is not part of the witness map"
         );
     }
 }

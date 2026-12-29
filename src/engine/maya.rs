@@ -927,6 +927,7 @@ mod tests {
             serve_model: Some("maya-test".to_string()),
             file: None,
             raw: raw(&pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         };
         for (key, value) in overrides {
             match *key {

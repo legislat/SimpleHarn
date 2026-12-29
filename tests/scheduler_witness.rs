@@ -12,9 +12,10 @@ use async_trait::async_trait;
 use mock_runtime::MockRuntime;
 use port_plan::reserve_engine_plan;
 use simpleharn::budget::{parse_smi_sample, MemorySample, VramWitness};
-use simpleharn::config::{AppConfig, CategoryId};
+use simpleharn::config::{AppConfig, CardRole, CategoryId, GpuCardConfig, GpuMode};
 use simpleharn::engine::mock::MockAdapter;
-use simpleharn::engine::{EngineAdapter, EngineRuntime};
+use simpleharn::engine::{EngineAdapter, EngineRuntime, ProbeOutcome};
+use simpleharn::ownership::SpawnTicket;
 use simpleharn::scheduler::{Reply, Scheduler, SchedulerHandle};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +90,251 @@ fn sample(total: f64, used: f64, processes: Vec<(u32, f64)>) -> MemorySample {
         used_gib: used,
         processes,
         attribution,
+    }
+}
+
+/// Scripted pool witness: per-card samples and resolved card metadata. The
+/// aggregate `sample()` refuses so admission cannot use a summed free figure.
+#[derive(Clone)]
+struct CardWitness {
+    cards: Vec<(String, simpleharn::gpu::SelectedGpu)>,
+    samples: Arc<Mutex<BTreeMap<String, Result<MemorySample, String>>>>,
+    calls: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl CardWitness {
+    fn new(
+        cards: Vec<(&str, simpleharn::gpu::SelectedGpu)>,
+        samples: Vec<(&str, Result<MemorySample, String>)>,
+    ) -> Self {
+        Self {
+            cards: cards
+                .into_iter()
+                .map(|(id, selected)| (id.to_string(), selected))
+                .collect(),
+            samples: Arc::new(Mutex::new(
+                samples
+                    .into_iter()
+                    .map(|(id, sample)| (id.to_string(), sample))
+                    .collect(),
+            )),
+            calls: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    fn calls(&self, card_id: &str) -> usize {
+        self.calls
+            .lock()
+            .expect("card witness calls lock")
+            .get(card_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn set_sample(&self, card_id: &str, sample: Result<MemorySample, String>) {
+        self.samples
+            .lock()
+            .expect("card witness samples lock")
+            .insert(card_id.to_string(), sample);
+    }
+}
+
+#[async_trait]
+impl VramWitness for CardWitness {
+    fn source(&self) -> String {
+        "mock-card-witness".to_string()
+    }
+
+    async fn sample(&self) -> Result<MemorySample, String> {
+        Err("pool witness samples named cards only".to_string())
+    }
+
+    async fn sample_card(&self, card_id: &str) -> Result<MemorySample, String> {
+        *self
+            .calls
+            .lock()
+            .expect("card witness calls lock")
+            .entry(card_id.to_string())
+            .or_insert(0) += 1;
+        self.samples
+            .lock()
+            .expect("card witness samples lock")
+            .get(card_id)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("no scripted sample for card `{card_id}`")))
+    }
+
+    fn selected_gpu_card(&self, card_id: &str) -> Option<simpleharn::gpu::SelectedGpu> {
+        self.cards
+            .iter()
+            .find(|(id, _)| id == card_id)
+            .map(|(_, selected)| selected.clone())
+    }
+}
+
+fn card_meta(
+    index: u32,
+    card_id: &str,
+    pci_bus_id: &str,
+    total_gib: f64,
+    display: bool,
+) -> simpleharn::gpu::SelectedGpu {
+    simpleharn::gpu::SelectedGpu::from_card(simpleharn::gpu::GpuCard {
+        index,
+        uuid: card_id.to_string(),
+        pci_bus_id: pci_bus_id.to_string(),
+        name: card_id.to_string(),
+        total_gib,
+        display_active: Some(display),
+        display_connected: Some(display),
+    })
+}
+
+fn pool_config(cards: Vec<GpuCardConfig>) -> AppConfig {
+    AppConfig {
+        gpu_mode: GpuMode::Pool,
+        gpus: cards,
+        ..AppConfig::default()
+    }
+}
+
+fn gpu_card(
+    id: &str,
+    role: CardRole,
+    reserve_gb: Option<f64>,
+    allow_inference: bool,
+) -> GpuCardConfig {
+    GpuCardConfig {
+        id: id.to_string(),
+        role,
+        reserve_gb,
+        allow_inference,
+        enabled: true,
+    }
+}
+
+fn pool_harness(
+    mut cfg: AppConfig,
+    rows: &[(&'static str, CategoryId, &'static str)],
+    witness: Arc<dyn VramWitness>,
+) -> SchedulerHandle {
+    reserve_engine_plan(&mut cfg);
+    let runtime = MockRuntime::new();
+    let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
+    adapters.insert("mock".to_string(), Arc::new(MockAdapter));
+    pool_harness_with_runtime(
+        cfg,
+        rows,
+        "mock",
+        witness,
+        Arc::new(runtime) as Arc<dyn EngineRuntime>,
+        adapters,
+    )
+}
+
+fn pool_harness_with_runtime(
+    cfg: AppConfig,
+    rows: &[(&'static str, CategoryId, &'static str)],
+    engine: &str,
+    witness: Arc<dyn VramWitness>,
+    runtime: Arc<dyn EngineRuntime>,
+    adapters: BTreeMap<String, Arc<dyn EngineAdapter>>,
+) -> SchedulerHandle {
+    let dir = simpleharn::testutil::temp_dir("pool-wit");
+    for (name, category, extra) in rows {
+        std::fs::write(
+            dir.join(format!("{name}.yaml")),
+            format!("name: {name}\nengine: {engine}\ncategory: {category}\n{extra}"),
+        )
+        .expect("model yaml");
+    }
+    Scheduler::start(cfg, dir, adapters, runtime, witness)
+}
+
+struct PoolHarnessOne<'a> {
+    cfg: AppConfig,
+    name: &'static str,
+    category: CategoryId,
+    extra: &'a str,
+    engine: &'a str,
+    witness: Arc<dyn VramWitness>,
+    runtime: Arc<dyn EngineRuntime>,
+    adapters: BTreeMap<String, Arc<dyn EngineAdapter>>,
+}
+
+fn pool_harness_one_with_runtime(args: PoolHarnessOne<'_>) -> SchedulerHandle {
+    let PoolHarnessOne {
+        cfg,
+        name,
+        category,
+        extra,
+        engine,
+        witness,
+        runtime,
+        adapters,
+    } = args;
+    let dir = simpleharn::testutil::temp_dir("pool-wit-one");
+    std::fs::write(
+        dir.join(format!("{name}.yaml")),
+        format!("name: {name}\nengine: {engine}\ncategory: {category}\n{extra}"),
+    )
+    .expect("model yaml");
+    Scheduler::start(cfg, dir, adapters, runtime, witness)
+}
+
+/// Mock runtime that records every Fit probe environment and answers the
+/// version leg from a fixed value. No probe command is ever executed.
+struct FitEnvRuntime {
+    inner: MockRuntime,
+    envs: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+}
+
+#[async_trait]
+impl EngineRuntime for FitEnvRuntime {
+    async fn spawn(
+        &self,
+        spec: &simpleharn::engine::LaunchSpec,
+        ticket: SpawnTicket,
+    ) -> Result<simpleharn::engine::Spawned, simpleharn::engine::SpawnError> {
+        self.inner.spawn(spec, ticket).await
+    }
+
+    async fn kill(&self, ticket: &SpawnTicket) -> Result<(), simpleharn::engine::SpawnError> {
+        self.inner.kill(ticket).await
+    }
+
+    async fn release_confirmed(
+        &self,
+        ticket: &SpawnTicket,
+    ) -> Result<bool, simpleharn::engine::SpawnError> {
+        self.inner.release_confirmed(ticket).await
+    }
+
+    async fn probe(
+        &self,
+        port: u16,
+        readiness: &simpleharn::engine::ReadinessSpec,
+    ) -> simpleharn::engine::Probe {
+        self.inner.probe(port, readiness).await
+    }
+
+    async fn discover_model_id(&self, port: u16) -> Option<String> {
+        self.inner.discover_model_id(port).await
+    }
+
+    async fn run_probe_command_with_env(
+        &self,
+        _program: &std::path::Path,
+        args: &[String],
+        _timeout: Duration,
+        env: &BTreeMap<String, String>,
+    ) -> ProbeOutcome {
+        self.envs.lock().expect("fit env lock").push(env.clone());
+        if args == ["--version".to_string()] {
+            ProbeOutcome::Answered("b11669".to_string())
+        } else {
+            ProbeOutcome::Failed
+        }
     }
 }
 
@@ -988,4 +1234,542 @@ async fn live_nvidia_witness_samples_or_skips() {
         }
         Err(reason) => eprintln!("no NVML/nvidia-smi on this machine ({reason}); skipping"),
     }
+}
+
+#[tokio::test]
+async fn pooled_explicit_pin_samples_only_the_target_card() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(72.0, 0.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[("m", CategoryId::Work, "vram_gb: 4\ngpu: GPU-a\n")],
+        witness.clone(),
+    );
+    handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect("the pinned card fits");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("m") && slot.card_id.as_deref() == Some("GPU-a")
+        })
+    })
+    .await;
+    assert!(witness.calls("GPU-a") > 0, "the target card was sampled");
+    assert_eq!(
+        witness.calls("GPU-b"),
+        0,
+        "an explicit pin never spends another card's witness sample"
+    );
+}
+
+#[tokio::test]
+async fn pooled_auto_placement_skips_display_only_cards_and_uses_compute() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            (
+                "GPU-display",
+                card_meta(0, "GPU-display", "0000:01:00.0", 16.0, true),
+            ),
+            (
+                "GPU-compute",
+                card_meta(1, "GPU-compute", "0000:02:00.0", 72.0, false),
+            ),
+        ],
+        vec![
+            ("GPU-display", Ok(sample(16.0, 0.0, Vec::new()))),
+            ("GPU-compute", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-display", CardRole::Display, None, false),
+        gpu_card("GPU-compute", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 4\n")], witness);
+    handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect("auto placement admits on the compute card");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("m") && slot.card_id.as_deref() == Some("GPU-compute")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pooled_auto_refuses_without_aggregating_free_vram() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(72.0, 67.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 67.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 5\n")], witness);
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("aggregate free VRAM must not admit the load");
+    let message = error.to_string();
+    assert!(
+        message.contains("card `GPU-a`") && message.contains("card `GPU-b`"),
+        "the refusal names both card deficits: {message}"
+    );
+    assert!(
+        message.contains("deficit"),
+        "the shortfall is named: {message}"
+    );
+    assert!(
+        message.contains("no eligible card fits"),
+        "the refusal is the auto placement refusal: {message}"
+    );
+}
+
+#[tokio::test]
+async fn display_card_reserve_excludes_desktop_variance() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            (
+                "GPU-display",
+                card_meta(0, "GPU-display", "0000:01:00.0", 16.0, true),
+            ),
+            (
+                "GPU-compute",
+                card_meta(1, "GPU-compute", "0000:02:00.0", 72.0, false),
+            ),
+        ],
+        vec![
+            // 7 GiB desktop plus an 8 GiB reserve leaves 1 GiB; a 6 GiB load
+            // must refuse instead of spending the display reserve.
+            ("GPU-display", Ok(sample(16.0, 7.0, Vec::new()))),
+            ("GPU-compute", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-display", CardRole::Display, Some(8.0), true),
+        gpu_card("GPU-compute", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[("m", CategoryId::Work, "vram_gb: 6\ngpu: GPU-display\n")],
+        witness,
+    );
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("the display reserve must stay unreachable");
+    let message = error.to_string();
+    assert!(message.contains("card `GPU-display`"), "{message}");
+    assert!(message.contains("reserve 8.0 GiB"), "{message}");
+}
+
+#[tokio::test]
+async fn unavailable_card_is_refused_by_name_when_pinned() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Err("driver wedged".to_string())),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[("m", CategoryId::Work, "vram_gb: 4\ngpu: GPU-a\n")],
+        witness,
+    );
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("an unavailable pinned card fails closed");
+    let message = error.to_string();
+    assert!(message.contains("card `GPU-a`"), "{message}");
+    assert!(message.contains("witness unavailable"), "{message}");
+}
+
+#[tokio::test]
+async fn pooled_auto_skips_an_unavailable_card() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Err("driver wedged".to_string())),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 4\n")], witness);
+    handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect("auto placement uses the readable card");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("m") && slot.card_id.as_deref() == Some("GPU-b")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn victim_on_another_card_supplies_no_credit_to_the_target_card() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(72.0, 0.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 60.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[
+            ("rp-model", CategoryId::Rp, "vram_gb: 20\ngpu: GPU-a\n"),
+            ("work-model", CategoryId::Work, "vram_gb: 15\ngpu: GPU-b\n"),
+        ],
+        witness,
+    );
+    handle
+        .swap("rp-model", CategoryId::Rp)
+        .await
+        .expect("the RP resident loads on card A");
+    let error = handle
+        .swap("work-model", CategoryId::Work)
+        .await
+        .expect_err("the RP victim on card A cannot cover card B");
+    let message = error.to_string();
+    assert!(message.contains("card `GPU-b`"), "{message}");
+    assert!(message.contains("insufficient VRAM"), "{message}");
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("rp-model")
+                && slot.card_id.as_deref() == Some("GPU-a")
+                && slot.state == "serving"
+        }),
+        "the victim on card A must stay installed: {status:?}"
+    );
+    assert!(
+        !status
+            .slots
+            .iter()
+            .any(|slot| slot.model.as_deref() == Some("work-model")),
+        "the load must not install on card B: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn display_settle_window_uses_the_target_card_reserve() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            (
+                "GPU-display",
+                card_meta(0, "GPU-display", "0000:01:00.0", 16.0, true),
+            ),
+            (
+                "GPU-compute",
+                card_meta(1, "GPU-compute", "0000:02:00.0", 72.0, false),
+            ),
+        ],
+        vec![
+            ("GPU-display", Ok(sample(16.0, 0.0, Vec::new()))),
+            ("GPU-compute", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let mut cfg = pool_config(vec![
+        gpu_card("GPU-display", CardRole::Display, Some(8.0), true),
+        gpu_card("GPU-compute", CardRole::Compute, None, true),
+    ]);
+    cfg.settle_timeout_s = 1;
+    let handle = pool_harness(
+        cfg,
+        &[
+            ("victim", CategoryId::Work, "vram_gb: 6\ngpu: GPU-display\n"),
+            (
+                "replacement",
+                CategoryId::Work,
+                "vram_gb: 4\ngpu: GPU-display\n",
+            ),
+        ],
+        witness.clone(),
+    );
+    handle
+        .swap("victim", CategoryId::Work)
+        .await
+        .expect("the victim loads within the display reserve");
+    // Same-slot release leaves 8 GiB free (8 GiB used of 16). The global
+    // reserve would settle at 4 + 2; the card reserve requires 4 + 8.
+    witness.set_sample("GPU-display", Ok(sample(16.0, 8.0, Vec::new())));
+    let error = handle
+        .swap("replacement", CategoryId::Work)
+        .await
+        .expect_err("the display reserve must hold the settle window");
+    let message = error.to_string();
+    assert!(message.contains("settle timeout"), "{message}");
+    assert!(message.contains("card `GPU-display`"), "{message}");
+    assert!(message.contains("8.0 GiB reserve"), "{message}");
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        !status
+            .slots
+            .iter()
+            .any(|slot| slot.model.as_deref() == Some("replacement")),
+        "the replacement must not install inside the display reserve: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn pooled_auto_tie_break_follows_the_approved_order() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 16.0, true)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, true)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(16.0, 0.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let mut cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Display, None, true),
+    ]);
+    cfg.vram_total_gb = 99.0;
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 4\n")], witness);
+    handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect("auto placement admits the larger card");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("m") && slot.card_id.as_deref() == Some("GPU-b")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pooled_auto_whole_row_skips_a_card_with_holders() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(72.0, 0.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[
+            ("rp-model", CategoryId::Rp, "vram_gb: 20\ngpu: GPU-a\n"),
+            (
+                "work-model",
+                CategoryId::Work,
+                "vram_gb: 4\nlaunch_only_with_at_least_vram_free: whole\n",
+            ),
+        ],
+        witness,
+    );
+    handle
+        .swap("rp-model", CategoryId::Rp)
+        .await
+        .expect("the RP holder loads on card A");
+    handle
+        .swap("work-model", CategoryId::Work)
+        .await
+        .expect("the clean card B admits the whole row");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("work-model") && slot.card_id.as_deref() == Some("GPU-b")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pooled_auto_fit_probe_is_pinned_to_the_chosen_card() {
+    let tool_dir = simpleharn::testutil::temp_dir("pool-fit-tools");
+    let server = tool_dir.join(format!("llama-server{}", std::env::consts::EXE_SUFFIX));
+    let tool = tool_dir.join(format!("llama-fit-params{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&server, b"MZ").expect("server stand-in");
+    std::fs::write(&tool, b"MZ").expect("tool stand-in");
+    let model_file = tool_dir.join("fit.gguf");
+    std::fs::write(&model_file, b"weights").expect("model stand-in");
+    let model_yaml = format!("model: {}\nvram_gb: 4\n", model_file.display());
+
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            ("GPU-a", card_meta(0, "GPU-a", "0000:01:00.0", 72.0, false)),
+            ("GPU-b", card_meta(1, "GPU-b", "0000:02:00.0", 72.0, false)),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(72.0, 0.0, Vec::new()))),
+            ("GPU-b", Ok(sample(72.0, 0.0, Vec::new()))),
+        ],
+    ));
+    let mut cfg =
+        AppConfig::parse(r#"{"engines":{"llama":{"fit_probe":true,"fit_margin_gb":0.5}}}"#)
+            .expect("fit probe config");
+    cfg.gpu_mode = GpuMode::Pool;
+    cfg.gpus = vec![
+        gpu_card("GPU-a", CardRole::Compute, None, true),
+        gpu_card("GPU-b", CardRole::Compute, None, true),
+    ];
+    cfg.llama_server_exe = Some(server);
+    reserve_engine_plan(&mut cfg);
+
+    let envs = Arc::new(Mutex::new(Vec::new()));
+    let runtime = Arc::new(FitEnvRuntime {
+        inner: MockRuntime::new(),
+        envs: Arc::clone(&envs),
+    });
+    let mut adapters: BTreeMap<String, Arc<dyn EngineAdapter>> = BTreeMap::new();
+    adapters.insert("llama".to_string(), Arc::new(MockAdapter));
+    let handle = pool_harness_one_with_runtime(PoolHarnessOne {
+        cfg,
+        name: "fitm",
+        category: CategoryId::Work,
+        extra: &model_yaml,
+        engine: "llama",
+        witness,
+        runtime: runtime as Arc<dyn EngineRuntime>,
+        adapters,
+    });
+    handle
+        .swap("fitm", CategoryId::Work)
+        .await
+        .expect("auto placement admits the fit row");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("fitm") && slot.card_id.as_deref() == Some("GPU-a")
+        })
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if envs.lock().expect("fit env lock").len() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fit probe legs never reached the env seam"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let recorded = envs.lock().expect("fit env lock").clone();
+    let expected = if cfg!(unix) { "GPU-a" } else { "0" };
+    for env in &recorded {
+        assert_eq!(
+            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+            Some(expected),
+            "every auto fit probe must pin the chosen card"
+        );
+        assert_eq!(
+            env.get("CUDA_DEVICE_ORDER").map(String::as_str),
+            Some("PCI_BUS_ID")
+        );
+        assert_eq!(env.len(), 2, "only harness CUDA variables ride the probe");
+    }
+}
+
+#[tokio::test]
+async fn pooled_auto_skips_a_missing_card_and_selects_the_healthy_card() {
+    let witness = Arc::new(CardWitness::new(
+        vec![(
+            "GPU-healthy",
+            card_meta(1, "GPU-healthy", "0000:02:00.0", 72.0, false),
+        )],
+        vec![("GPU-healthy", Ok(sample(72.0, 0.0, Vec::new())))],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-missing", CardRole::Compute, None, true),
+        gpu_card("GPU-healthy", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 4\n")], witness);
+    handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect("auto placement uses the healthy card");
+    wait_until(&handle, 5, |status| {
+        status.slots.iter().any(|slot| {
+            slot.model.as_deref() == Some("m") && slot.card_id.as_deref() == Some("GPU-healthy")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pooled_explicit_pin_to_a_missing_card_fails_closed() {
+    let witness = Arc::new(CardWitness::new(
+        vec![(
+            "GPU-healthy",
+            card_meta(1, "GPU-healthy", "0000:02:00.0", 72.0, false),
+        )],
+        vec![("GPU-healthy", Ok(sample(72.0, 0.0, Vec::new())))],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-missing", CardRole::Compute, None, true),
+        gpu_card("GPU-healthy", CardRole::Compute, None, true),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[("m", CategoryId::Work, "vram_gb: 4\ngpu: GPU-missing\n")],
+        witness,
+    );
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("a missing pinned card fails closed");
+    let message = error.to_string();
+    assert!(message.contains("GPU-missing"), "{message}");
+    assert!(message.contains("could not resolve"), "{message}");
+    let status = handle.status().await.expect("actor alive");
+    assert!(
+        status.slots.iter().all(|slot| slot.model.is_none()),
+        "the missing pin installs nothing: {status:?}"
+    );
 }

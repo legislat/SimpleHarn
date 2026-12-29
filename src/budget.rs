@@ -416,6 +416,31 @@ pub enum AdmissionError {
         /// foreign holders no harness pid owns.
         blockers: Vec<BlockerInfo>,
     },
+    /// A per-card admission refusal keeps the card identity beside the numeric
+    /// refusal. A victim on another card supplies no credit to this card.
+    #[error("card `{card}`: {inner}")]
+    Card {
+        /// Stable card identity of the refused target.
+        card: String,
+        /// The numeric admission refusal for that card.
+        inner: Box<AdmissionError>,
+    },
+    /// A placement binding refused before admission: unknown, disabled,
+    /// display-only, or a conflict with engine-side placement.
+    #[error("card placement refused for `{card}`: {reason}")]
+    CardPlacement {
+        /// The requested card id, or `auto` for an auto request.
+        card: String,
+        /// Why the placement refuses.
+        reason: String,
+    },
+    /// Auto placement found no eligible card. The reason names each candidate
+    /// card and its deficit; admission never falls back to aggregate free VRAM.
+    #[error("no eligible card fits: {reason}")]
+    NoCardFits {
+        /// Per-card deficits and unavailable codes.
+        reason: String,
+    },
 }
 
 /// The human tail of the [`AdmissionError::Insufficient`] message: who was
@@ -631,6 +656,71 @@ pub trait VramWitness: Send + Sync {
     /// resolves the card lazily and caches it, so this call can report the
     /// legacy fallback index before the first sample.
     fn selected_gpu(&self) -> Option<crate::gpu::SelectedGpu> {
+        None
+    }
+
+    /// Samples one named card. Pool mode calls this once for the target card
+    /// and never uses an aggregate free figure.
+    ///
+    /// The default supports witnesses that sample one card only: the named card
+    /// must match the witness's selected UUID, PCI bus ID, or index. A pool
+    /// witness overrides this method with a per-card sample.
+    async fn sample_card(&self, card_id: &str) -> Result<MemorySample, String> {
+        let selected = self.selected_gpu();
+        let matches = selected.as_ref().is_some_and(|selected| {
+            selected.uuid.as_deref() == Some(card_id)
+                || selected.pci_bus_id.as_deref() == Some(card_id)
+                || selected.index.to_string() == card_id
+        });
+        if matches {
+            self.sample().await
+        } else {
+            Err(format!("this witness does not sample card `{card_id}`"))
+        }
+    }
+
+    /// The resolved card for a stable card ID, or `None` when this witness
+    /// cannot sample that card. Pool engine pinning refuses on `None`.
+    fn selected_gpu_card(&self, card_id: &str) -> Option<crate::gpu::SelectedGpu> {
+        let selected = self.selected_gpu()?;
+        if selected.uuid.as_deref() == Some(card_id)
+            || selected.pci_bus_id.as_deref() == Some(card_id)
+            || selected.index.to_string() == card_id
+        {
+            Some(selected)
+        } else {
+            None
+        }
+    }
+
+    /// The source label for one named card's figure.
+    fn card_source(&self, _card_id: &str) -> String {
+        self.source()
+    }
+
+    /// Samples the target card when a card is named, else the single selected
+    /// card. Spawn, settle, and measured-fold workers route through this so
+    /// pool mode never uses an aggregate reading.
+    async fn sample_for_card(&self, card_id: Option<&str>) -> Result<MemorySample, String> {
+        match card_id {
+            Some(card_id) => self.sample_card(card_id).await,
+            None => self.sample().await,
+        }
+    }
+
+    /// Resolves the target card when a card is named, else the single selected
+    /// card.
+    fn selected_gpu_for_card(&self, card_id: Option<&str>) -> Option<crate::gpu::SelectedGpu> {
+        match card_id {
+            Some(card_id) => self.selected_gpu_card(card_id),
+            None => self.selected_gpu(),
+        }
+    }
+
+    /// Why the witness refused its card map, if it refused one. Pool witnesses
+    /// report duplicate physical cards and missing configured cards here for
+    /// one named card.
+    fn card_resolution_error(&self, _card_id: &str) -> Option<String> {
         None
     }
 }

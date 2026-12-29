@@ -1862,6 +1862,7 @@ mod tests {
             serve_model: None,
             file: None,
             raw: raw(pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

@@ -128,6 +128,9 @@ pub(super) struct SamplerCtx {
     pub(super) own_pids: Vec<u32>,
     pub(super) container: Option<String>,
     pub(super) engine: String,
+    /// Stable target card for a pooled occupant. `None` keeps the single-card
+    /// witness sample path.
+    pub(super) card_id: Option<String>,
 }
 
 /// What the measured fold is allowed to say about a running engine, and where it may
@@ -576,7 +579,7 @@ impl ActorState {
         // (`other_need_at_admit`) and for the measured anchor. A reading whose spawn
         // row cannot be found — or was never anchored at spawn — is not folded: the
         // harness cannot say what a launch it cannot identify ran under.
-        let Some((at_admit, observed_at_admit, anchor)) = self
+        let Some((at_admit, observed_at_admit, anchor, card_id)) = self
             .jobs
             .iter()
             .find(|(_, job)| job.model == model && job.spawned.as_ref() == Some(ticket))
@@ -585,6 +588,7 @@ impl ActorState {
                     job.other_need_at_admit,
                     job.observed_at_admit,
                     job.measured.clone(),
+                    job.card_id.clone(),
                 )
             })
         else {
@@ -608,7 +612,7 @@ impl ActorState {
             .slots
             .iter()
             .filter_map(|slot| slot.occupant.as_ref())
-            .filter(|o| o.model != model)
+            .filter(|o| o.model != model && (card_id.is_none() || o.card_id == card_id))
             .map(|o| o.need.0)
             .sum();
         let attributed = own.unwrap_or(total_diff - (booked_others - at_admit).max(0.0));

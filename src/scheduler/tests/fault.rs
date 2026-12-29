@@ -22,6 +22,7 @@ fn job(id: u64, kind: JobKind, model: &str, error: Option<&str>, outcome: &str) 
         gate_target_gib: None,
         port: None,
         serve_id: None,
+        card_id: None,
         victims_released: Vec::new(),
         warnings: Vec::new(),
         timings: Default::default(),

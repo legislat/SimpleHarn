@@ -203,13 +203,14 @@ pub(super) enum ActorMsg {
     /// A fit row probe finished: `Ok` = (booked GiB, the model file's
     /// fingerprint at computation); `Err` = why (warn + ladder, never a
     /// fabricated figure). `key` is the probe argv hash the figure was computed
-    /// for and `program` the tool that computed it — together they are
-    /// the cache identity (a figure belongs to the calculator that minted it).
+    /// for, `program` the tool that computed it, and `card_id` the target card
+    /// placement (a figure belongs to the calculator and the card it projected).
     FitRowDone {
         gen: u64,
         program: PathBuf,
         model: String,
         key: u64,
+        card_id: Option<String>,
         outcome: Result<(f64, Option<crate::model::FileFingerprint>), String>,
     },
     /// The blocking write-back of a measured figure was refused by the disk
@@ -270,6 +271,10 @@ pub(super) enum Event {
         Option<Result<crate::budget::MemorySample, String>>,
         Option<crate::witness::RamSample>,
     ),
+    /// Per-card witness samples for pool admission. Auto placement selects one
+    /// eligible card from these samples; explicit pinning reads its named card.
+    /// No aggregate free VRAM is ever computed.
+    AdmittedCards(std::collections::BTreeMap<String, Result<crate::budget::MemorySample, String>>),
     /// Post-release memory settle finished (Err carries the numbers).
     Settled(Result<(), String>),
 }

@@ -80,6 +80,7 @@ mod tests {
             serve_model: None,
             file: None,
             raw: BTreeMap::new(),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

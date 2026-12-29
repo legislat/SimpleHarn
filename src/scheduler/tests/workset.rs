@@ -617,6 +617,7 @@ async fn the_snapshot_drops_the_ram_labels_for_a_twin_the_fold_never_rebooked() 
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     });

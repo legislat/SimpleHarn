@@ -25,14 +25,14 @@ lives in [DECISIONS.md](DECISIONS.md). Shipped architecture lives in
   not pool cards, split a model, or render a second card. It includes GPU
   inventory, automatic one-card selection, manual selection, child-process
   pinning, and the Ninfer device pin.
-- Approved target v1.7.2: per-card witness and ledger, explicit pinning,
-  one-card auto placement, per-card reserves, and per-card UI. The target
-  excludes split.
+- Current tree v1.7.2 MVP: cardless per-card witness and ledger, explicit
+  pinning, one-card auto placement, per-card reserves, and per-card UI. The MVP
+  excludes split. The two-card card window and release tag are pending.
 - Approved target v1.8.0: atomic split reservation in the same actor. It adds
   an arbitrary enabled card set and auto placement with the candidate policy in
   section 6. Split bindings exist only for tested engines.
-- This document describes the target model. It does not claim that the target
-  model has shipped.
+- This document describes the approved target model. It does not claim that the
+  full split target has shipped.
 
 ## 2. Single-writer rule
 
@@ -316,7 +316,7 @@ v1.8.0. Keep events as notifications and keep the actor state as truth.
 | Release | Placement | Admission | UI | Split |
 |---|---|---|---|---|
 | v1.7.1 shipped | One card | GPU inventory, automatic and manual selection, child pinning, one witness, and one ledger | One VRAM bar | No |
-| v1.7.2 approved target | `One(CardId)` | Per-card witness and ledger, pinning, one-card auto, per-card reserves | Per-card bars | No |
+| v1.7.2 MVP cardless | `One(CardId)` | Per-card witness and ledger, pinning, one-card auto, per-card reserves | Per-card bars | No |
 | v1.8.0 approved target | `One(CardId)` or `Split(shares)` | Atomic split reservation in the same actor, arbitrary enabled card set, auto candidate policy, all-or-nothing | Full card UI | Explicit for tested engines only |
 
 - v1.7.2 uses the actor for per-card ledgers, pinning, one-card auto placement,

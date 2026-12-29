@@ -785,6 +785,7 @@ mod tests {
             serve_model: None,
             file: None,
             raw: seen,
+            gpu: crate::model::GpuPlacement::Auto,
         };
         (dir, model)
     }

@@ -407,6 +407,7 @@ fn other_category_and_dead_ports_resolve_to_nothing() {
         port: None,
         pid: None,
         need_gib: None,
+        card_id: None,
         idle_s: None,
         serve_id: None,
         loading_job: None,

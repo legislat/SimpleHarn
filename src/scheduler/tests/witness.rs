@@ -1740,6 +1740,7 @@ async fn a_vanished_row_fails_the_fold_closed_and_retires_the_sampler() {
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     }];

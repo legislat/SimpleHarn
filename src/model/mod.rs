@@ -70,6 +70,41 @@ pub enum ModelError {
         /// The engine's refusal text (from its `EnginePolicy` extra-words check).
         reason: String,
     },
+    /// The harness-owned `gpu` placement key is malformed or uses an
+    /// unsupported list binding.
+    #[error("bad `gpu` placement `{value}`: {reason}")]
+    BadGpu {
+        /// Raw value as it appeared in the file.
+        value: String,
+        /// Why the value is refused.
+        reason: String,
+    },
+}
+
+/// Harness-owned placement intent for one model row.
+///
+/// `Auto` lets admission pick one eligible card. `Card` pins one stable card
+/// identity from the configured pool. A list binding is refused: split models
+/// do not exist in the pooled MVP.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuPlacement {
+    /// Auto placement selects one eligible card deterministically.
+    #[default]
+    Auto,
+    /// Pin one stable card ID from the configured pool.
+    Card(String),
+}
+
+impl GpuPlacement {
+    /// The pinned card ID, or `None` for auto placement.
+    #[must_use]
+    pub fn card_id(&self) -> Option<&str> {
+        match self {
+            GpuPlacement::Auto => None,
+            GpuPlacement::Card(id) => Some(id),
+        }
+    }
 }
 
 /// How a model's declared size participates in admission (operator design
@@ -338,6 +373,10 @@ pub struct ModelEntry {
     /// Every raw `key: value` from the source file, verbatim — the passthrough the
     /// llama adapter builds argv from (the raw map; write-back keeps it honest).
     pub raw: BTreeMap<String, String>,
+    /// Harness-owned card placement from the `gpu:` key. `Auto` is the default;
+    /// a list binding is refused at scan because split models are not part of the
+    /// pooled MVP.
+    pub gpu: GpuPlacement,
 }
 
 /// v3.3-compatible boolean-ish reading of a flat yaml value: `1|true|yes|on`,
@@ -349,6 +388,42 @@ pub(crate) fn truthy(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "true" | "1" | "yes" | "on"
     )
+}
+
+/// Parses the harness-owned `gpu:` placement key.
+///
+/// Accepted values are `auto` and one stable card ID (a GPU UUID or PCI bus
+/// ID). A list spelling is refused by name because split models are not part of
+/// the pooled MVP.
+fn parse_gpu_placement(raw: &str) -> Result<GpuPlacement, ModelError> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(ModelError::BadGpu {
+            value: raw.to_string(),
+            reason: "must be `auto` or one stable card id".to_string(),
+        });
+    }
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(GpuPlacement::Auto);
+    }
+    let list = value.starts_with('[')
+        || value.ends_with(']')
+        || value.contains(',')
+        || value.split_whitespace().count() > 1;
+    if list {
+        return Err(ModelError::BadGpu {
+            value: raw.to_string(),
+            reason: "list bindings are refused in the pooled MVP; pin one card or use `auto`"
+                .to_string(),
+        });
+    }
+    if !crate::config::is_stable_card_id(value) {
+        return Err(ModelError::BadGpu {
+            value: raw.to_string(),
+            reason: "must be `auto`, a GPU UUID (`GPU-...`), or a PCI bus ID".to_string(),
+        });
+    }
+    Ok(GpuPlacement::Card(value.to_string()))
 }
 
 /// The moved-or-not answer for one file: the pair a reload compares against what a
@@ -961,6 +1036,37 @@ impl ModelEntry {
         }
     }
 
+    /// An engine-side device pin that conflicts with harness-owned placement.
+    ///
+    /// Single-card mode keeps the legacy `strata_gpu`, `xolotl_gpu`, and
+    /// `ninfer_gpu_device` behavior. Pool mode refuses any nonzero engine-side
+    /// pin so the harness `gpu` placement is the only card decision. Maya's
+    /// rendered config selector is checked at spawn because the file contents
+    /// are read there.
+    #[must_use]
+    pub fn engine_placement_conflict(&self) -> Option<String> {
+        let nonzero = |key: &str| {
+            let value = self.raw.get(key)?.trim();
+            if value.is_empty() || value.parse::<u64>().is_ok_and(|n| n == 0) {
+                return None;
+            }
+            Some(format!("`{key}: {value}`"))
+        };
+        match self.engine.as_str() {
+            "strata" => nonzero("strata_gpu"),
+            "xolotl" => nonzero("xolotl_gpu"),
+            "ninfer" => {
+                let value = self.raw.get("ninfer_gpu_device")?.trim();
+                if value.is_empty() || value == "0" {
+                    None
+                } else {
+                    Some(format!("`ninfer_gpu_device: {value}`"))
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The booking precedence: declared → measured (only where the cost class may
     /// book it, per `Self::may_book_measured`) → the Fit projection → GGUF
     /// estimate, with `exact`-without-`vram_gb`-and-without-a-real-source refused.
@@ -1208,6 +1314,10 @@ impl ModelEntry {
         // needs the parsed `measured_offload`, so this reads after it.
         let (measured_ram_gb, measured_ram_min_gb) =
             read_measured_ram(&engine, keys, measured.offload)?;
+        let gpu = match keys.get("gpu") {
+            Some(raw) => parse_gpu_placement(raw)?,
+            None => GpuPlacement::Auto,
+        };
         Ok(ModelEntry {
             name: name.trim().to_string(),
             engine,
@@ -1253,6 +1363,7 @@ impl ModelEntry {
                 })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
+            gpu,
         })
     }
 }
@@ -1276,6 +1387,66 @@ mod tests {
         assert_eq!(entry.category, CategoryId::Work);
         assert_eq!(entry.engine, "llama");
         assert_eq!(entry.model_ref.as_deref(), Some("F:/m.gguf"));
+        assert_eq!(entry.gpu, GpuPlacement::Auto);
+    }
+
+    /// The harness-owned `gpu` key accepts `auto` and one stable card id. A list
+    /// binding is refused by name because split placement is not part of the
+    /// pooled MVP. Falsifier: accept a comma or bracket spelling and the refusal
+    /// assert fails; drop the field and the pin assert fails.
+    #[test]
+    fn gpu_placement_accepts_auto_and_refuses_list_bindings() {
+        let auto = ModelEntry::from_flat(&flat(&[("gpu", "auto")]), "m").expect("auto");
+        assert_eq!(auto.gpu, GpuPlacement::Auto);
+        let uuid = ModelEntry::from_flat(&flat(&[("gpu", "GPU-compute")]), "m").expect("uuid");
+        assert_eq!(uuid.gpu, GpuPlacement::Card("GPU-compute".to_string()));
+        let pci = ModelEntry::from_flat(&flat(&[("gpu", "0000:02:00.0")]), "m").expect("pci");
+        assert_eq!(pci.gpu, GpuPlacement::Card("0000:02:00.0".to_string()));
+        let pci8 = ModelEntry::from_flat(&flat(&[("gpu", "00000000:02:00.0")]), "m").expect("pci8");
+        assert_eq!(pci8.gpu, GpuPlacement::Card("00000000:02:00.0".to_string()));
+        for raw in ["[GPU-a,GPU-b]", "GPU-a,GPU-b", "GPU-a GPU-b", "0"] {
+            let error = ModelEntry::from_flat(&flat(&[("gpu", raw)]), "m")
+                .expect_err("bad placement refuses");
+            assert!(
+                error.to_string().contains("gpu"),
+                "the refusal names the key: {error}"
+            );
+            if raw.contains(',') || raw.contains('[') || raw.contains(' ') {
+                assert!(
+                    error.to_string().contains("list"),
+                    "a list binding is refused by name: {error}"
+                );
+            }
+        }
+    }
+
+    /// Engine-side placement keys stay legal in single-card mode; pool mode
+    /// treats a nonzero engine pin as a conflict with harness-owned placement.
+    #[test]
+    fn engine_placement_conflict_names_the_nonzero_key() {
+        let strata =
+            ModelEntry::from_flat(&flat(&[("engine", "strata"), ("strata_gpu", "1")]), "m")
+                .expect("valid");
+        assert!(
+            strata
+                .engine_placement_conflict()
+                .is_some_and(|reason| reason.contains("strata_gpu")),
+            "strata_gpu conflict must name the key"
+        );
+        let zero = ModelEntry::from_flat(&flat(&[("engine", "strata"), ("strata_gpu", "0")]), "m")
+            .expect("valid");
+        assert!(zero.engine_placement_conflict().is_none());
+        let ninfer = ModelEntry::from_flat(
+            &flat(&[("engine", "ninfer"), ("ninfer_gpu_device", "0,1")]),
+            "m",
+        )
+        .expect("valid");
+        assert!(
+            ninfer
+                .engine_placement_conflict()
+                .is_some_and(|reason| reason.contains("ninfer_gpu_device")),
+            "a multi-device ninfer selector conflicts with harness placement"
+        );
     }
 
     /// The boolean truth table pinned in its own home: the four

@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, contributor, agent]
 source_of_truth_for: [HTTP control API contract, error codes, memory provenance]
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 review_trigger: behavior-change, release
 ---
 
@@ -175,6 +175,14 @@ booking.
   row. An host that loads nothing CPU reads `0.0`.
 - `mem.ram_reserve_gb`: the reserve the RAM gate subtracts before it
   compares. It rides beside the host reading.
+- `mem.cards[]`: present in pool mode. Each entry carries the stable `id`, `role`,
+  `display`, `enabled`, `allow_inference`, `reserve_gb`, `booked_gb`,
+  `in_flight_gb`, `total_gb`, `observed_used_gb`, `attributed_gb`, `attribution`,
+  `source`, and `unavailable_code` for one configured card. A missing or
+  unreadable card reports a code and null figures, never zero. Single-card mode
+  omits the array and keeps the legacy shape.
+- `slots[].card_id` and `jobs[].card_id`: the stable target card identity in
+  pool mode. The fields are absent in single-card mode.
 - `slots[].container_reported_gb`: the occupant container's own reserved
   figure. It is present only for a ninfer container whose `engine_report`
   anchored the current launch.

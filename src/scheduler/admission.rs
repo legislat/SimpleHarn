@@ -3,13 +3,14 @@
 //! decision paths, and the victim planner. The state stays owned by `mod.rs`.
 
 use crate::budget::{self, AdmissionError, BudgetFacts, Gibibytes, WaitHint};
-use crate::config::CategoryId;
+use crate::config::{CardRole, CategoryId};
 use crate::model::ModelEntry;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    ActorMsg, ActorState, AdmissionPath, Event, Job, JobId, JobKind, JobTimings, Reply,
+    vocab, ActorMsg, ActorState, AdmissionPath, Event, Job, JobId, JobKind, JobTimings, Reply,
     SchedulerError, SwapState, Victim, Waiter,
 };
 
@@ -40,6 +41,64 @@ enum VictimPlan {
         Vec<usize>,
     ),
     Invariant(String),
+}
+
+/// One eligible card candidate for auto placement.
+struct AutoCandidate {
+    card_id: String,
+    total: f64,
+    uuid: String,
+    index: u32,
+    display: bool,
+}
+
+/// Orders two eligible cards from least preferred to most preferred.
+///
+/// The rule follows the approved actor tie-break: configured-total match,
+/// display-free, largest total, then UUID and resolved index.
+fn candidate_preference(
+    a: &AutoCandidate,
+    b: &AutoCandidate,
+    configured_total: f64,
+    tolerance: f64,
+) -> std::cmp::Ordering {
+    let matches = |card: &AutoCandidate| {
+        card.total.is_finite() && (card.total - configured_total).abs() <= tolerance
+    };
+    match (matches(a), matches(b)) {
+        (true, false) => return std::cmp::Ordering::Greater,
+        (false, true) => return std::cmp::Ordering::Less,
+        _ => {}
+    }
+    match (a.display, b.display) {
+        (false, true) => return std::cmp::Ordering::Greater,
+        (true, false) => return std::cmp::Ordering::Less,
+        _ => {}
+    }
+    match a.total.partial_cmp(&b.total) {
+        Some(std::cmp::Ordering::Greater) => return std::cmp::Ordering::Greater,
+        Some(std::cmp::Ordering::Less) => return std::cmp::Ordering::Less,
+        _ => {}
+    }
+    match a.uuid.cmp(&b.uuid) {
+        std::cmp::Ordering::Less => return std::cmp::Ordering::Greater,
+        std::cmp::Ordering::Greater => return std::cmp::Ordering::Less,
+        std::cmp::Ordering::Equal => {}
+    }
+    b.index.cmp(&a.index)
+}
+
+/// Wraps one admission refusal in the target card identity so the refusal names
+/// the card beside its numeric blockers. Single-card mode keeps the unwrapped
+/// shape.
+fn card_admission_error(card_id: Option<&str>, error: AdmissionError) -> AdmissionError {
+    match card_id {
+        Some(card) => AdmissionError::Card {
+            card: card.to_string(),
+            inner: Box::new(error),
+        },
+        None => error,
+    }
 }
 
 /// How many recent confirmed releases the wait-estimate ring keeps. Bounded by
@@ -185,6 +244,8 @@ impl ActorState {
             note: None,
             warnings: Vec::new(),
             slot: Some(slot),
+            card_id: None,
+            gpu_placement: entry.gpu.clone(),
             port: None,
             serve_id: None,
             cost: entry.cost,
@@ -277,6 +338,66 @@ impl ActorState {
             .ok_or(AdmissionError::UnderSpecified)
     }
 
+    /// Placement refusal for pool mode, and for a harness card pin outside pool
+    /// mode. Unknown, disabled, display-only, and engine-conflicting bindings
+    /// refuse by name before any witness sample or victim plan.
+    pub(super) fn placement_refusal(&self, entry: &ModelEntry) -> Option<(String, AdmissionError)> {
+        if !self.pool_mode() {
+            let card = entry.gpu.card_id()?.to_string();
+            return Some((
+                card.clone(),
+                AdmissionError::CardPlacement {
+                    card,
+                    reason: "harness `gpu` card pin requires `gpu_mode: pool`; use `auto` or \
+                             the single-card selector"
+                        .to_string(),
+                },
+            ));
+        }
+        if let Some(conflict) = entry.engine_placement_conflict() {
+            let card = entry.gpu.card_id().unwrap_or("auto").to_string();
+            return Some((
+                card.clone(),
+                AdmissionError::CardPlacement {
+                    card,
+                    reason: format!(
+                        "harness `gpu` placement conflicts with engine-side {conflict}; \
+                         pool mode owns card placement"
+                    ),
+                },
+            ));
+        }
+        let card_id = entry.gpu.card_id()?;
+        let card = card_id.to_string();
+        let Some(config) = self.cfg.gpu_card(card_id) else {
+            return Some((
+                card.clone(),
+                AdmissionError::CardPlacement {
+                    card,
+                    reason: "unknown card: no configured `gpus[]` entry has this id".to_string(),
+                },
+            ));
+        };
+        if !config.enabled {
+            return Some((
+                card.clone(),
+                AdmissionError::CardPlacement {
+                    card,
+                    reason: "disabled card: `enabled` is false".to_string(),
+                },
+            ));
+        }
+        if !config.allow_inference {
+            let reason = if config.role == CardRole::Display {
+                "display-only card: `allow_inference` is false".to_string()
+            } else {
+                "`allow_inference` is false".to_string()
+            };
+            return Some((card.clone(), AdmissionError::CardPlacement { card, reason }));
+        }
+        None
+    }
+
     /// Arms a registered load row: takes over its slot, books the need, records the
     /// occupant it must release, and starts the witness sample that drives `Admit`.
     /// Arming clears any unload still queued behind a cancelled swap on that slot
@@ -291,7 +412,21 @@ impl ActorState {
         // A CPU-resident row is skipped: the VRAM calculator answers a
         // question this row's gate never asks.
         if entry.resource() == crate::model::Resource::Gpu {
-            self.refresh_fit_on_admit(&mut entry);
+            if self.pool_mode() {
+                if let Some(card_id) = entry.gpu.card_id() {
+                    let card_id = self
+                        .cfg
+                        .canonical_gpu_card_id(card_id)
+                        .unwrap_or_else(|| card_id.to_string());
+                    self.refresh_fit_on_admit_for(&mut entry, Some(&card_id));
+                } else {
+                    // Auto placement resolves the chosen card first; the probe
+                    // runs after selection in `finish_admit_cards`.
+                    entry.fit_gb = None;
+                }
+            } else {
+                self.refresh_fit_on_admit(&mut entry);
+            }
         }
         // Port separation ("8003-8005 are manual only"): a
         // container's internal port is a third namespace; a row claiming a manual
@@ -348,6 +483,18 @@ impl ActorState {
                 }
             }
         };
+        if let Some((_, error)) = self.placement_refusal(&entry) {
+            let error = SchedulerError::Admission(error);
+            let Some(slot_state) = self.slots.get_mut(slot) else {
+                invariant_guard!(self, job_id, "the load slot exists")
+            };
+            slot_state.job = Some(job_id);
+            self.step(job_id, SwapState::Admit);
+            self.step(job_id, SwapState::AdmitFail);
+            self.log_refusal(job_id, &error, "placement");
+            self.finish(job_id, Err(error), "placement refused");
+            return;
+        }
         // The figure a confirmed holder release credits:
         // the bytes this release frees in the resource the drain is planning. A
         // Ram row drains the RAM ledger, so its own-slot figure is the holder's
@@ -365,6 +512,7 @@ impl ActorState {
             ticket: o.ticket.clone(),
             slot,
             evicted: false,
+            card_id: o.card_id.clone(),
             cost: if entry.resource() == crate::model::Resource::Ram {
                 o.ram_need.map_or(0.0, |need| need.0)
             } else {
@@ -398,9 +546,32 @@ impl ActorState {
         let witness = Arc::clone(&self.witness);
         let ram_witness = Arc::clone(&self.ram_witness);
         let tx = self.tx.clone();
+        let pool_cards = if self.pool_mode() && !ram_row {
+            Some(
+                entry
+                    .gpu
+                    .card_id()
+                    .map(|id| {
+                        vec![self
+                            .cfg
+                            .canonical_gpu_card_id(id)
+                            .unwrap_or_else(|| id.to_string())]
+                    })
+                    .unwrap_or_else(|| self.cfg.pool_enabled_card_ids()),
+            )
+        } else {
+            None
+        };
         let handle = tokio::spawn(async move {
             let event = if ram_row {
                 Event::Admitted(None, ram_witness.sample())
+            } else if let Some(card_ids) = pool_cards {
+                let mut samples = BTreeMap::new();
+                for card_id in card_ids {
+                    let sample = witness.sample_card(&card_id).await;
+                    samples.insert(card_id, sample);
+                }
+                Event::AdmittedCards(samples)
             } else {
                 Event::Admitted(Some(witness.sample().await), None)
             };
@@ -446,6 +617,8 @@ impl ActorState {
         // A RAM row never gets here, so the absent-card slot can only mean the
         // dispatcher forgot the reading — named, never silently waved through.
         let sample = card.unwrap_or_else(|| Err("no card sample was dispatched".to_string()));
+        let card_id = self.jobs.get(&job_id).and_then(|job| job.card_id.clone());
+        let card_ref = card_id.as_deref();
         // A real witness that cannot answer is a refusal, never a fallback onto a
         // bookkeeping guess — that fallback is exactly how the harness over-commits.
         if sample.is_err() && !self.witness.ledger_only() {
@@ -454,7 +627,10 @@ impl ActorState {
                 .err()
                 .map_or_else(|| "no sample".to_string(), String::clone);
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(AdmissionError::WitnessUnavailable { reason });
+            let error = SchedulerError::Admission(card_admission_error(
+                card_ref,
+                AdmissionError::WitnessUnavailable { reason },
+            ));
             self.log_refusal(job_id, &error, "witness");
             self.finish(job_id, Err(error), "witness down");
             return;
@@ -469,9 +645,12 @@ impl ActorState {
         if let Ok(sample) = &sample {
             if sample.used_gib < 0.0 {
                 self.step(job_id, SwapState::AdmitFail);
-                let error = SchedulerError::Admission(AdmissionError::WitnessUnavailable {
-                    reason: format!("unreadable witness reading: {} GiB used", sample.used_gib),
-                });
+                let error = SchedulerError::Admission(card_admission_error(
+                    card_ref,
+                    AdmissionError::WitnessUnavailable {
+                        reason: format!("unreadable witness reading: {} GiB used", sample.used_gib),
+                    },
+                ));
                 self.log_refusal(job_id, &error, "witness");
                 self.finish(job_id, Err(error), "witness unreadable");
                 return;
@@ -483,41 +662,63 @@ impl ActorState {
                 // The declared mode of a witness that never answers (tests, a box
                 // without a GPU): the ledger is then the only truth there is.
                 tracing::debug!("witness never answers (ledger_only); budgeting the ledger");
-                (self.cfg.vram_total_gb, self.ledger_sum().0, None)
+                let total = card_ref
+                    .and_then(|card| self.resolved_card(card))
+                    .and_then(|selected| selected.total_gib)
+                    .unwrap_or(self.cfg.vram_total_gb);
+                let occupied = card_ref
+                    .map_or_else(|| self.ledger_sum().0, |card| self.card_ledger_sum(card).0);
+                (total, occupied, None)
             }
         };
-        let Some((declared, vram_gate, job_slot, job_cost)) = self
-            .jobs
-            .get(&job_id)
-            .map(|job| (job.need, job.vram_gate, job.slot, job.cost))
+        let Some((declared, vram_gate, job_slot, job_cost, job_card)) =
+            self.jobs.get(&job_id).map(|job| {
+                (
+                    job.need,
+                    job.vram_gate,
+                    job.slot,
+                    job.cost,
+                    job.card_id.clone(),
+                )
+            })
         else {
             self.log_invariant_missing_job(job_id, "admit budget facts");
             return;
         };
         let need = declared.unwrap_or_default();
+        let reserve = job_card
+            .as_deref()
+            .map_or(self.cfg.vram_reserve_gb, |card| self.card_reserve_gb(card));
         // The whole determination reads only the job's gate, so it stands before
         // the victim block: the whole posture never evicts, so the release
         // projection must not ride its `free` either. The greedy block below
         // uses these same reads and must not redefine them.
         let whole = matches!(vram_gate, crate::model::VramGate::Whole);
-        let victim_need = job_slot
+        let victim_occupant = job_slot
             .and_then(|slot| self.slots.get(slot))
-            .and_then(|slot| slot.occupant.as_ref())
-            .map_or(0.0, |o| o.need.0);
+            .and_then(|slot| slot.occupant.as_ref());
+        let victim_same_card = victim_occupant
+            .is_none_or(|occupant| job_card.is_none() || occupant.card_id == job_card);
+        let victim_need = if victim_same_card {
+            victim_occupant.map_or(0.0, |o| o.need.0)
+        } else {
+            0.0
+        };
         // The release projection for the same-slot victim: a release frees what the
         // resident physically holds, and a greedy booking can understate it. The
         // projection is the larger of the booking and the folded footprint, clamped
         // to the occupied figure. It rides the non-whole credit only: a whole row
         // replaces its named occupant but never spends a projection for its wait.
-        let victim_release = job_slot
-            .and_then(|slot| self.slots.get(slot))
-            .and_then(|slot| slot.occupant.as_ref())
-            .map_or(0.0, |o| {
+        let victim_release = if victim_same_card {
+            victim_occupant.map_or(0.0, |o| {
                 o.need
                     .0
                     .max(o.live_measured_gb.unwrap_or(0.0))
                     .min(occupied)
-            });
+            })
+        } else {
+            0.0
+        };
         // One figure per posture: a `whole` row waits and replaces nothing beyond
         // its named occupant's booking, so it never spends a projection; every
         // other posture credits the projected release.
@@ -526,22 +727,27 @@ impl ActorState {
         // sample time, so they are credited at the posture's figure; what other
         // loads have committed but not yet installed is debited, or two concurrent
         // loads spend the same free GiB.
-        let in_flight = self.in_flight_need(job_id);
-        let free =
-            Gibibytes(total_gib - self.cfg.vram_reserve_gb - occupied + victim_credit - in_flight);
+        let in_flight = job_card.as_deref().map_or_else(
+            || self.in_flight_need(job_id),
+            |card| self.card_in_flight_need(card, job_id),
+        );
+        let free = Gibibytes(total_gib - reserve - occupied + victim_credit - in_flight);
         // The in-progress release credit: a non-terminal `Unload` row whose slot still holds its GPU
         // resident projects the bytes that release will free. The projection
         // rides neither `free` nor the compared deficit — an in-progress
         // release is not yet physical free. It is the park arm's waitable
         // fact and the floor guard's reach, clamped to the occupied
         // reading so a stale row cannot project more than the card holds.
-        let (releasing_projected, releasing_models) = self.releasing_vram_need(job_id);
+        let (releasing_projected, releasing_models) =
+            self.releasing_vram_need(job_id, job_card.as_deref());
         let releasing_credit = releasing_projected.min(occupied).max(0.0);
         let facts = BudgetFacts {
             budget: Some(budget::free_gb(
                 Gibibytes(total_gib),
-                Gibibytes(self.cfg.vram_reserve_gb),
-                self.ledger_sum(),
+                Gibibytes(reserve),
+                job_card
+                    .as_deref()
+                    .map_or_else(|| self.ledger_sum(), |card| self.card_ledger_sum(card)),
             )),
             observed_free: observed_free.map(Gibibytes),
             // Filled in the refusal arm from the planner's candidate set;
@@ -567,7 +773,7 @@ impl ActorState {
         // numeric floor: the global default never consults it, `whole`
         // replaces the greedy floor leg exactly as it replaces the row one.
         let floor = match vram_gate {
-            crate::model::VramGate::Whole => Some(total_gib - 2.0 * self.cfg.vram_reserve_gb),
+            crate::model::VramGate::Whole => Some(total_gib - 2.0 * reserve),
             crate::model::VramGate::Floor(model_floor) => model_floor.or(if greedy {
                 Some(self.cfg.greedy_launch_min_free_gb)
             } else {
@@ -579,9 +785,12 @@ impl ActorState {
         // "fits". An unreadable reading is named as one (fail closed, §0.3).
         if !free.0.is_finite() {
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(AdmissionError::WitnessUnavailable {
-                reason: format!("unreadable witness reading: {} GiB free", free.0),
-            });
+            let error = SchedulerError::Admission(card_admission_error(
+                card_ref,
+                AdmissionError::WitnessUnavailable {
+                    reason: format!("unreadable witness reading: {} GiB free", free.0),
+                },
+            ));
             self.log_refusal(job_id, &error, "witness");
             self.finish(job_id, Err(error), "witness unreadable");
             return;
@@ -591,7 +800,10 @@ impl ActorState {
         // every NaN comparison is false, which would read as "fits".
         if need.0.is_nan() || floor.is_some_and(|f| !f.is_finite()) {
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(AdmissionError::UnderSpecified);
+            let error = SchedulerError::Admission(card_admission_error(
+                card_ref,
+                AdmissionError::UnderSpecified,
+            ));
             self.log_refusal(job_id, &error, "bad-size");
             self.finish(job_id, Err(error), "under-specified");
             return;
@@ -613,7 +825,7 @@ impl ActorState {
                 self.finish(job_id, Err(error), "invariant");
                 return;
             };
-            let holders = self.whole_machine_holders(job_id);
+            let holders = self.whole_machine_holders(job_id, job_card.as_deref());
             if free.0 < required || !holders.is_empty() {
                 self.step(job_id, SwapState::AdmitFail);
                 let mut facts = facts;
@@ -628,16 +840,21 @@ impl ActorState {
                     // never this account — the posture does not evict.
                     facts.unreleasable = Some(Gibibytes((occupied - victim_need).max(0.0)));
                     facts.used_gib = Some(Gibibytes(occupied));
-                    facts.booked_total = Some(self.ledger_sum());
+                    facts.booked_total = Some(
+                        job_card
+                            .as_deref()
+                            .map_or_else(|| self.ledger_sum(), |card| self.card_ledger_sum(card)),
+                    );
                 }
                 let error = AdmissionError::WholeMachineBusy {
                     required: Gibibytes(required),
                     free,
-                    reserve: Gibibytes(self.cfg.vram_reserve_gb),
+                    reserve: Gibibytes(reserve),
                     facts: Box::new(facts),
                     blockers: holders,
                     wait_hint: self.wait_hint(job_id),
                 };
+                let error = card_admission_error(card_ref, error);
                 self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                 self.finish(
                     job_id,
@@ -684,7 +901,7 @@ impl ActorState {
                 // `ledger_only` route holds an `Err` sample): the sole-
                 // resident planner credit is bounded by that reading and is
                 // never invented in ledger-only mode.
-                self.plan_victims(job_id, deficit, sample.as_ref().ok())
+                self.plan_victims(job_id, deficit, sample.as_ref().ok(), job_card.as_deref())
             };
             match planned {
                 VictimPlan::Planned(victims) => {
@@ -809,29 +1026,35 @@ impl ActorState {
                         job_id,
                         &never_releasable_slots,
                         sample.as_ref().ok(),
+                        job_card.as_deref(),
                     );
                     let settle_unreachable = !no_releases_reach
                         && !whole
                         && has_victim
                         && !release_first
                         && observed_free.is_some()
-                        && gate_target + self.cfg.vram_reserve_gb - self.cfg.witness_tolerance_gb
+                        && gate_target + reserve - self.cfg.witness_tolerance_gb
                             > total_gib - never_releasable;
                     if settle_unreachable {
                         self.step(job_id, SwapState::AdmitFail);
                         let mut facts = facts;
                         facts.unreleasable = Some(Gibibytes(never_releasable));
                         facts.used_gib = Some(Gibibytes(occupied));
-                        facts.booked_total = Some(self.ledger_sum());
+                        facts.booked_total =
+                            Some(job_card.as_deref().map_or_else(
+                                || self.ledger_sum(),
+                                |card| self.card_ledger_sum(card),
+                            ));
                         let error = AdmissionError::SettleUnreachable {
                             need,
                             target: Gibibytes(gate_target),
                             ceiling: Gibibytes((total_gib - never_releasable).max(0.0)),
                             free,
-                            reserve: Gibibytes(self.cfg.vram_reserve_gb),
+                            reserve: Gibibytes(reserve),
                             facts: Box::new(facts),
                             blockers,
                         };
+                        let error = card_admission_error(card_ref, error);
                         self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                         self.finish(
                             job_id,
@@ -873,7 +1096,7 @@ impl ActorState {
                         return;
                     } else {
                         self.step(job_id, SwapState::AdmitFail);
-                        let reserve = Gibibytes(self.cfg.vram_reserve_gb);
+                        let reserve = Gibibytes(reserve);
                         // The refusal must name the
                         // memory no eviction can reclaim — the card minus the
                         // same-slot replacement, every evictable candidate, and
@@ -892,7 +1115,10 @@ impl ActorState {
                                 + releasing_credit;
                             facts.unreleasable = Some(Gibibytes((occupied - releasable).max(0.0)));
                             facts.used_gib = Some(Gibibytes(occupied));
-                            facts.booked_total = Some(self.ledger_sum());
+                            facts.booked_total = Some(job_card.as_deref().map_or_else(
+                                || self.ledger_sum(),
+                                |card| self.card_ledger_sum(card),
+                            ));
                         }
                         // An unreachable floor is always shaped as the floor
                         // refusal: the guard sentence is the actionable fact even
@@ -937,6 +1163,7 @@ impl ActorState {
                                 wait_hint,
                             },
                         };
+                        let error = card_admission_error(card_ref, error);
                         self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                         self.finish(
                             job_id,
@@ -1001,6 +1228,321 @@ impl ActorState {
             );
         }
         self.finish_admit_tail(job_id);
+    }
+
+    /// The per-card admission entry: resolves the target card from the model
+    /// placement and the sampled cards, then runs the ordinary gate on that card.
+    ///
+    /// Explicit pinning refuses unknown, disabled, display-only, and unresolved
+    /// cards by name. Auto placement selects one eligible card deterministically;
+    /// it never aggregates free VRAM and never splits a load.
+    pub(super) fn finish_admit_cards(
+        &mut self,
+        job_id: JobId,
+        mut samples: BTreeMap<String, Result<crate::budget::MemorySample, String>>,
+    ) {
+        let Some((placement, model)) = self
+            .jobs
+            .get(&job_id)
+            .map(|job| (job.gpu_placement.clone(), job.model.clone()))
+        else {
+            self.log_invariant_missing_job(job_id, "per-card admission decision");
+            return;
+        };
+        let requested = placement.card_id().map(str::to_string);
+        if let Some(requested_id) = requested {
+            let Some(config) = self.cfg.gpu_card(&requested_id) else {
+                self.refuse_placement(
+                    job_id,
+                    AdmissionError::CardPlacement {
+                        card: requested_id.clone(),
+                        reason: "unknown card: no configured `gpus[]` entry has this id"
+                            .to_string(),
+                    },
+                );
+                return;
+            };
+            let card_id = config.id.trim().to_string();
+            if !config.enabled {
+                self.refuse_placement(
+                    job_id,
+                    AdmissionError::CardPlacement {
+                        card: card_id.clone(),
+                        reason: "disabled card: `enabled` is false".to_string(),
+                    },
+                );
+                return;
+            }
+            if !config.allow_inference {
+                let reason = if config.role == CardRole::Display {
+                    "display-only card: `allow_inference` is false".to_string()
+                } else {
+                    "`allow_inference` is false".to_string()
+                };
+                self.refuse_placement(
+                    job_id,
+                    AdmissionError::CardPlacement {
+                        card: card_id.clone(),
+                        reason,
+                    },
+                );
+                return;
+            }
+            if self.witness.selected_gpu_card(&card_id).is_none() {
+                let reason = self
+                    .witness
+                    .card_resolution_error(&card_id)
+                    .unwrap_or_else(|| {
+                        "the witness could not resolve this card; missing cards fail closed"
+                            .to_string()
+                    });
+                self.refuse_placement(
+                    job_id,
+                    AdmissionError::CardPlacement {
+                        card: card_id.clone(),
+                        reason,
+                    },
+                );
+                return;
+            }
+            let Some(selected) = self.witness.selected_gpu_card(&card_id) else {
+                return;
+            };
+            self.record_card_resolved(&card_id, selected);
+            if let Some(job) = self.jobs.get_mut(&job_id) {
+                job.card_id = Some(card_id.clone());
+            }
+            let sample = samples
+                .remove(&card_id)
+                .unwrap_or_else(|| Err("no per-card sample was dispatched".to_string()));
+            self.finish_admit(job_id, Some(sample), None);
+            return;
+        }
+        let candidates = self.auto_candidate_ids();
+        if candidates.is_empty() {
+            self.refuse_placement(
+                job_id,
+                AdmissionError::NoCardFits {
+                    reason: "no enabled card has `allow_inference: true`".to_string(),
+                },
+            );
+            return;
+        }
+        let mut deficits = Vec::new();
+        let mut eligible = Vec::new();
+        let (need, greedy, gate) = self
+            .jobs
+            .get(&job_id)
+            .map(|job| {
+                (
+                    job.need.unwrap_or_default().0,
+                    job.cost == crate::model::CostClass::Greedy,
+                    job.vram_gate,
+                )
+            })
+            .unwrap_or((0.0, false, crate::model::VramGate::default()));
+        let whole = matches!(gate, crate::model::VramGate::Whole);
+        for card_id in &candidates {
+            let Some(config) = self.cfg.gpu_card(card_id) else {
+                deficits.push(format!("card `{card_id}`: not configured"));
+                continue;
+            };
+            let Some(result) = samples.get(card_id.as_str()) else {
+                deficits.push(format!("card `{card_id}`: no sample"));
+                continue;
+            };
+            let sample = match result {
+                Ok(sample) => sample,
+                Err(reason) => {
+                    deficits.push(format!("card `{card_id}`: unavailable ({reason})"));
+                    continue;
+                }
+            };
+            if !sample.total_gib.is_finite()
+                || !sample.used_gib.is_finite()
+                || sample.total_gib <= 0.0
+                || sample.used_gib < 0.0
+            {
+                deficits.push(format!("card `{card_id}`: unreadable witness reading"));
+                continue;
+            }
+            let Some(selected) = self.witness.selected_gpu_card(card_id) else {
+                let reason = self
+                    .witness
+                    .card_resolution_error(card_id)
+                    .unwrap_or_else(|| "witness could not resolve the card".to_string());
+                deficits.push(format!("card `{card_id}`: {reason}"));
+                continue;
+            };
+            let reserve = self.cfg.card_reserve_gb(config);
+            let victim_credit = self.card_victim_credit(job_id, card_id, sample.used_gib, whole);
+            let in_flight = self.card_in_flight_need(card_id, job_id);
+            let available =
+                sample.total_gib - reserve - sample.used_gib + victim_credit - in_flight;
+            let floor = match gate {
+                crate::model::VramGate::Whole => Some(sample.total_gib - 2.0 * reserve),
+                crate::model::VramGate::Floor(model_floor) => model_floor.or(if greedy {
+                    Some(self.cfg.greedy_launch_min_free_gb)
+                } else {
+                    None
+                }),
+            };
+            let required = if matches!(gate, crate::model::VramGate::Whole) || greedy {
+                floor.unwrap_or(0.0)
+            } else {
+                need.max(floor.unwrap_or(0.0))
+            };
+            let holders = if whole {
+                self.whole_machine_holders(job_id, Some(card_id))
+            } else {
+                Vec::new()
+            };
+            if available.is_finite() && available >= required && holders.is_empty() {
+                let display = config.role == CardRole::Display
+                    || selected.display_active == Some(true)
+                    || selected.display_connected == Some(true);
+                eligible.push(AutoCandidate {
+                    card_id: card_id.clone(),
+                    total: sample.total_gib,
+                    uuid: selected.uuid.clone().unwrap_or_default(),
+                    index: selected.index,
+                    display,
+                });
+            } else if !holders.is_empty() {
+                let names = holders
+                    .iter()
+                    .map(|holder| format!("{} ({})", holder.model, holder.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                deficits.push(format!("card `{card_id}`: whole-machine holders {names}"));
+            } else {
+                let deficit = (required - available).max(0.0);
+                deficits.push(format!(
+                    "card `{card_id}`: need {required:.1} GiB, available {available:.1} GiB, \
+                     deficit {deficit:.1} GiB"
+                ));
+            }
+        }
+        let Some(chosen) = self.pick_auto_card(eligible) else {
+            let mut reason = if deficits.is_empty() {
+                "no enabled card met the placement gate".to_string()
+            } else {
+                deficits.join("; ")
+            };
+            if reason.is_empty() {
+                reason = "no enabled card met the placement gate".to_string();
+            }
+            self.refuse_placement(job_id, AdmissionError::NoCardFits { reason });
+            return;
+        };
+        let Some(selected) = self.witness.selected_gpu_card(&chosen) else {
+            let reason = self
+                .witness
+                .card_resolution_error(&chosen)
+                .unwrap_or_else(|| {
+                    "the witness could not resolve this card; missing cards fail closed".to_string()
+                });
+            self.refuse_placement(
+                job_id,
+                AdmissionError::CardPlacement {
+                    card: chosen.clone(),
+                    reason,
+                },
+            );
+            return;
+        };
+        self.record_card_resolved(&chosen, selected);
+        if let Some(mut entry) = self
+            .catalog
+            .iter()
+            .find(|entry| entry.name == model)
+            .cloned()
+        {
+            self.refresh_fit_on_admit_for(&mut entry, Some(&chosen));
+            if let Ok(need) = Self::booking_need(&entry) {
+                if let Some(job) = self.jobs.get_mut(&job_id) {
+                    job.need = need;
+                }
+            }
+        }
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            job.card_id = Some(chosen.clone());
+        }
+        let sample = samples
+            .remove(&chosen)
+            .unwrap_or_else(|| Err("no per-card sample was dispatched".to_string()));
+        self.finish_admit(job_id, Some(sample), None);
+    }
+
+    /// The enabled cards that auto placement may consider.
+    fn auto_candidate_ids(&self) -> Vec<String> {
+        self.cfg
+            .gpus
+            .iter()
+            .filter(|card| card.enabled && card.allow_inference)
+            .map(|card| card.id.trim().to_string())
+            .collect()
+    }
+
+    /// Same-slot credit for one target card with the same posture-specific
+    /// figure `finish_admit` uses: a whole-machine row credits the booking,
+    /// while every other posture credits the projected release. An occupant on
+    /// another card supplies no credit to this card.
+    fn card_victim_credit(&self, job_id: JobId, card_id: &str, occupied: f64, whole: bool) -> f64 {
+        let Some(slot) = self.jobs.get(&job_id).and_then(|job| job.slot) else {
+            return 0.0;
+        };
+        let Some(occupant) = self.slots.get(slot).and_then(|slot| slot.occupant.as_ref()) else {
+            return 0.0;
+        };
+        if occupant.card_id.as_deref() != Some(card_id) || occupant.ram_need.is_some() {
+            return 0.0;
+        }
+        if whole {
+            occupant.need.0
+        } else {
+            occupant
+                .need
+                .0
+                .max(occupant.live_measured_gb.unwrap_or(0.0))
+                .min(occupied)
+        }
+    }
+
+    /// Deterministic auto placement tie-break: configured-total match, no display
+    /// output, largest total, then UUID and resolved index.
+    fn pick_auto_card(&self, eligible: Vec<AutoCandidate>) -> Option<String> {
+        let tolerance = self.cfg.witness_tolerance_gb;
+        let configured = self.cfg.vram_total_gb;
+        let mut best: Option<AutoCandidate> = None;
+        for candidate in eligible {
+            let replace = match &best {
+                None => true,
+                Some(current) => {
+                    let pref = candidate_preference(&candidate, current, configured, tolerance);
+                    pref == std::cmp::Ordering::Greater
+                }
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+        best.map(|candidate| candidate.card_id)
+    }
+
+    /// Refuses one pool placement and terminalizes the load row with the named
+    /// refusal.
+    fn refuse_placement(&mut self, job_id: JobId, error: AdmissionError) {
+        let error = SchedulerError::Admission(error);
+        if self
+            .jobs
+            .get(&job_id)
+            .is_some_and(|job| vocab::transition_allowed(job.state, SwapState::AdmitFail))
+        {
+            self.step(job_id, SwapState::AdmitFail);
+        }
+        self.log_refusal(job_id, &error, "placement");
+        self.finish(job_id, Err(error), "placement refused");
     }
 
     /// The shared admitted tail of both ladders: the one rung derivation, at the
@@ -1203,7 +1745,7 @@ impl ActorState {
             // credit for a sole booked GPU resident is a CARD figure, and a
             // RAM deficit never spends one (`None` keeps every RAM figure
             // exactly the booking it was).
-            match self.plan_victims(job_id, need.0 - free.0, None) {
+            match self.plan_victims(job_id, need.0 - free.0, None, None) {
                 VictimPlan::Planned(victims) => {
                     let names: Vec<String> = victims.iter().map(|v| v.model.clone()).collect();
                     if let Some(job) = self.jobs.get_mut(&job_id) {
@@ -1450,7 +1992,11 @@ impl ActorState {
     /// [`AdmissionError::WholeMachineBusy`] as a named blocker with the
     /// reason "whole machine requested"; a foreign resident the harness
     /// cannot name rides the `unreleasable` figure instead.
-    fn whole_machine_holders(&self, job_id: JobId) -> Vec<crate::budget::BlockerInfo> {
+    fn whole_machine_holders(
+        &self,
+        job_id: JobId,
+        card_id: Option<&str>,
+    ) -> Vec<crate::budget::BlockerInfo> {
         let own_slot = self.jobs.get(&job_id).and_then(|job| job.slot);
         let mut holders = Vec::new();
         for (index, slot) in self.slots.iter().enumerate() {
@@ -1463,6 +2009,9 @@ impl ActorState {
                     // whole-machine gate is a card posture (operator ruling),
                     // and a `whole` GPU request is never blocked
                     // by a host-RAM resident.
+                    continue;
+                }
+                if card_id.is_some_and(|card| occupant.card_id.as_deref() != Some(card)) {
                     continue;
                 }
                 holders.push(crate::budget::BlockerInfo {
@@ -1478,6 +2027,7 @@ impl ActorState {
                 || job.terminal
                 || job.ram_need.is_some()
                 || !job.state.reserves_vram()
+                || card_id.is_some_and(|card| job.card_id.as_deref() != Some(card))
             {
                 continue;
             }
@@ -1523,6 +2073,7 @@ impl ActorState {
         job_id: JobId,
         deficit: f64,
         card: Option<&crate::budget::MemorySample>,
+        card_id: Option<&str>,
     ) -> VictimPlan {
         let Some((load_category, job_slot, planned)) = self
             .jobs
@@ -1539,6 +2090,13 @@ impl ActorState {
             .slots
             .iter()
             .filter(|slot| slot.occupant.as_ref().is_some_and(|o| o.ram_need.is_none()))
+            .filter(|slot| {
+                card_id.is_none_or(|card| {
+                    slot.occupant
+                        .as_ref()
+                        .is_some_and(|occupant| occupant.card_id.as_deref() == Some(card))
+                })
+            })
             .count();
         let sole_gpu_resident =
             card.is_some() && planned == crate::model::Resource::Gpu && gpu_residents == 1;
@@ -1548,7 +2106,11 @@ impl ActorState {
         let harness_pids: Vec<u32> = if sole_gpu_resident {
             self.slots
                 .iter()
-                .filter_map(|slot| slot.occupant.as_ref().map(|o| o.ticket.pid))
+                .filter_map(|slot| slot.occupant.as_ref())
+                .filter(|occupant| {
+                    card_id.is_none_or(|card| occupant.card_id.as_deref() == Some(card))
+                })
+                .map(|occupant| occupant.ticket.pid)
                 .collect()
         } else {
             Vec::new()
@@ -1583,6 +2145,9 @@ impl ActorState {
             let Some(occupant) = &slot.occupant else {
                 continue;
             };
+            if card_id.is_some_and(|card| occupant.card_id.as_deref() != Some(card)) {
+                continue; // a victim on another card supplies no credit to this card
+            }
             // The resource filter, first and strict (operator ruling):
             // a resident of the other resource never competes.
             // A CPU resident holds no VRAM — on the VRAM planner it is never
@@ -1781,6 +2346,7 @@ impl ActorState {
                 slot: index,
                 evicted: true,
                 cost: freed,
+                card_id: occupant.card_id.clone(),
             });
         }
         VictimPlan::Planned(victims)
@@ -1860,6 +2426,7 @@ impl ActorState {
         job_id: JobId,
         never_releasable_slots: &[usize],
         card: Option<&crate::budget::MemorySample>,
+        card_id: Option<&str>,
     ) -> f64 {
         let occupied = card.map_or(0.0, |s| s.used_gib);
         let own_slot = self.jobs.get(&job_id).and_then(|job| job.slot);
@@ -1867,7 +2434,9 @@ impl ActorState {
         let mut pids: Vec<u32> = Vec::new();
         for slot in &self.slots {
             if let Some(occupant) = &slot.occupant {
-                pids.push(occupant.ticket.pid);
+                if card_id.is_none_or(|card| occupant.card_id.as_deref() == Some(card)) {
+                    pids.push(occupant.ticket.pid);
+                }
             }
         }
         for &index in never_releasable_slots {
@@ -1882,6 +2451,9 @@ impl ActorState {
                 // A CPU resident holds no card bytes; the own-slot victim is
                 // the release this decision commands, never a bound on it.
                 // Defensive: the card planner records neither kind.
+                continue;
+            }
+            if card_id.is_some_and(|card| occupant.card_id.as_deref() != Some(card)) {
                 continue;
             }
             // Witnessed bytes only — the occupant's own fold is the single
@@ -2051,6 +2623,7 @@ impl ActorState {
                     slot: index,
                     evicted: true,
                     cost: 0.0,
+                    card_id: occupant.card_id.clone(),
                 },
             ));
         }

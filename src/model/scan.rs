@@ -129,6 +129,7 @@ const CONSUMED_KEYS: &[&str] = &[
     "model",
     "category",
     "is_embedding_model",
+    "gpu",
     "vram_gb",
     "ram_gb",
     "cost",

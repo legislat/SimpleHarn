@@ -66,6 +66,12 @@ pub(super) struct FitRowPlan {
     pub(super) args: Vec<String>,
     pub(super) has_mmproj: bool,
     pub(super) model_file: Option<PathBuf>,
+    /// Target card identity for this row's probe, or `None` for single-card
+    /// mode. Pool auto rows resolve the card at admission before probing.
+    pub(super) card_id: Option<String>,
+    /// Whether the warm pass may probe this row. Pool auto rows defer until
+    /// admission resolves the chosen card.
+    pub(super) warm_allowed: bool,
 }
 
 /// One calculator's group: the fit tool, the calibration constants,
@@ -139,9 +145,12 @@ impl ProbeLeg {
 /// final timeout outcome, worded for the asking leg ([`ProbeLeg`]). `Some` is
 /// the stdout to parse; `None` answers the caller's existing failure path
 /// (warn + ladder).
-fn selected_card_probe_env(witness: &dyn crate::budget::VramWitness) -> BTreeMap<String, String> {
+fn selected_card_probe_env(
+    witness: &dyn crate::budget::VramWitness,
+    card_id: Option<&str>,
+) -> BTreeMap<String, String> {
     witness
-        .selected_gpu()
+        .selected_gpu_for_card(card_id)
         .map_or_else(BTreeMap::new, |selected| {
             crate::gpu::cuda_pin_env(&selected)
         })
@@ -354,24 +363,35 @@ impl ActorState {
             // own epoch guard. A group whose version leg fails skips only its
             // own rows: another tool's calculator can still answer.
             tokio::time::sleep(FIT_WARM_DELAY).await;
-            let probe_env = selected_card_probe_env(witness.as_ref());
             for tool in plan.tools.iter() {
                 if epoch.load(Ordering::Relaxed) != gen || tx.is_closed() {
                     return;
                 }
-                if !run_fit_version_leg(&runtime, &tx, gen, tool, &probe_env).await {
+                let warm_rows: Vec<&FitRowPlan> =
+                    tool.rows.iter().filter(|row| row.warm_allowed).collect();
+                if warm_rows.is_empty() {
                     continue;
                 }
-                for row in tool.rows.iter() {
+                let version_env = selected_card_probe_env(
+                    witness.as_ref(),
+                    warm_rows.first().and_then(|row| row.card_id.as_deref()),
+                );
+                if !run_fit_version_leg(&runtime, &tx, gen, tool, &version_env).await {
+                    continue;
+                }
+                for row in warm_rows {
                     if epoch.load(Ordering::Relaxed) != gen || tx.is_closed() {
                         return;
                     }
+                    let probe_env =
+                        selected_card_probe_env(witness.as_ref(), row.card_id.as_deref());
                     let outcome = run_fit_row_leg(&runtime, tool, row, &probe_env).await;
                     let _ = tx.send(ActorMsg::FitRowDone {
                         gen,
                         program: tool.program.clone(),
                         model: row.model.clone(),
                         key: row.key,
+                        card_id: row.card_id.clone(),
                         outcome,
                     });
                 }
@@ -437,6 +457,15 @@ impl ActorState {
                 }
             };
             let key = crate::engine::fit::args_hash(&args);
+            let card_id = entry.gpu.card_id().map(|id| {
+                self.cfg
+                    .canonical_gpu_card_id(id)
+                    .unwrap_or_else(|| id.to_string())
+            });
+            let warm_allowed = !self.pool_mode()
+                || card_id
+                    .as_deref()
+                    .is_some_and(|id| self.cfg.gpu_card(id).is_some());
             groups.entry(program).or_default().push(FitRowPlan {
                 model: entry.name.clone(),
                 key,
@@ -446,6 +475,8 @@ impl ActorState {
                     .get("mmproj")
                     .is_some_and(|v| !v.trim().is_empty()),
                 model_file: Self::fit_model_file(entry),
+                card_id,
+                warm_allowed,
             });
         }
         let tools: Vec<FitToolPlan> = groups
@@ -482,6 +513,17 @@ impl ActorState {
     /// its figure exactly as the KEEP doctrine keeps everything unobserved —
     /// the physical gate remains the witness either way.
     pub(super) fn refresh_fit_on_admit(&mut self, entry: &mut ModelEntry) {
+        self.refresh_fit_on_admit_for(entry, None);
+    }
+
+    /// The admit-time fit refresh with an explicit target card. Fit probes run
+    /// against the selected card when the row pins one; auto placement passes
+    /// `None` because the target is chosen at admission.
+    pub(super) fn refresh_fit_on_admit_for(
+        &mut self,
+        entry: &mut ModelEntry,
+        card_id: Option<&str>,
+    ) {
         if !crate::engine::policy::fit_capable(&entry.engine) || !self.cfg.llama_fit_probe_enabled()
         {
             return;
@@ -498,9 +540,10 @@ impl ActorState {
             return;
         };
         let fingerprint = Self::fit_carried_fingerprint(entry);
+        let probe_card = card_id.map(str::to_string);
         let hit = self
             .fit_cache
-            .get(&(program.clone(), key))
+            .get(&(program.clone(), key, probe_card.clone()))
             .filter(|cell| match (&cell.fingerprint, &fingerprint) {
                 (Some(have), Some(now)) => have == now,
                 // One side unstat'able is the absence of EVIDENCE: the figure
@@ -527,9 +570,11 @@ impl ActorState {
                 let runtime = Arc::clone(&self.runtime);
                 let witness = Arc::clone(&self.witness);
                 let tx = self.tx.clone();
+                let probe_card = probe_card.clone();
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
-                        let probe_env = selected_card_probe_env(witness.as_ref());
+                        let probe_env =
+                            selected_card_probe_env(witness.as_ref(), probe_card.as_deref());
                         run_fit_version_leg(&runtime, &tx, gen, &tool, &probe_env).await;
                     });
                 }
@@ -556,7 +601,7 @@ impl ActorState {
             return;
         };
         handle.spawn(async move {
-            let probe_env = selected_card_probe_env(witness.as_ref());
+            let probe_env = selected_card_probe_env(witness.as_ref(), probe_card.as_deref());
             if !run_fit_version_leg(&runtime, &tx, gen, &tool, &probe_env).await {
                 return;
             }
@@ -566,6 +611,7 @@ impl ActorState {
                 program: tool.program,
                 model: row.model,
                 key: row.key,
+                card_id: probe_card,
                 outcome,
             });
         });
@@ -604,7 +650,7 @@ impl ActorState {
         // Only THIS tool's figures die — a figure belongs to the
         // calculator that minted it, and that is exactly the tool that just
         // changed. Other tools keep their certified projections.
-        self.fit_cache.retain(|(tool, _), _| tool != program);
+        self.fit_cache.retain(|(tool, _, _), _| tool != program);
         // A replaced calculator voids the session cross-checks too — the
         // tolerance's own margin belongs to the tool that minted the projection,
         // so a verdict earned under the old one says nothing about the new.
@@ -639,6 +685,7 @@ impl ActorState {
         program: &Path,
         model: &str,
         key: u64,
+        card_id: Option<&str>,
         outcome: Result<(f64, Option<crate::model::FileFingerprint>), String>,
     ) {
         if gen != self.fit_gen() {
@@ -664,8 +711,10 @@ impl ActorState {
                 crate::model::note_scan_fingerprint(yaml, raw, fingerprint);
             }
         }
-        self.fit_cache
-            .insert((program.to_path_buf(), key), FitEntry { gib, fingerprint });
+        self.fit_cache.insert(
+            (program.to_path_buf(), key, card_id.map(str::to_string)),
+            FitEntry { gib, fingerprint },
+        );
         self.patch_catalog_fit(model, program, key, gib);
     }
 
@@ -901,7 +950,7 @@ mod tests {
         let program = fit_program(&state);
         state.catalog = vec![entry.clone()];
         state.fit_cache.insert(
-            (program, key),
+            (program, key, None),
             FitEntry {
                 gib: 30.0,
                 fingerprint: Some(carried),
@@ -946,7 +995,7 @@ mod tests {
         let program = fit_program(&state);
         state.catalog = vec![kept.clone()];
         state.fit_cache.insert(
-            (program.clone(), key),
+            (program.clone(), key, None),
             FitEntry {
                 gib: 30.0,
                 fingerprint: Some(fp(1024)),
@@ -968,7 +1017,7 @@ mod tests {
         let program = fit_program(&state);
         state.catalog = vec![changed.clone()];
         state.fit_cache.insert(
-            (program, key),
+            (program, key, None),
             FitEntry {
                 gib: 30.0,
                 fingerprint: Some(fp(1024)),
@@ -1018,6 +1067,7 @@ mod tests {
             &program,
             "fr02probe-row",
             key,
+            None,
             Ok((31.0, Some(fp(2048)))),
         );
         assert_eq!(
@@ -1052,7 +1102,7 @@ mod tests {
         let program = fit_program(&state);
         state.catalog = vec![entry.clone()];
         state.fit_cache.insert(
-            (program, key),
+            (program, key, None),
             FitEntry {
                 gib: 28.0,
                 fingerprint: Some(fp(1024)),
@@ -1140,6 +1190,7 @@ mod tests {
             &program_a,
             "two-a-row",
             key_a,
+            None,
             Ok((31.0, None)),
         );
         state.on_fit_row_done(
@@ -1147,6 +1198,7 @@ mod tests {
             &program_b,
             "two-b-row",
             key_b,
+            None,
             Ok((29.0, None)),
         );
         assert_eq!(
@@ -1166,6 +1218,42 @@ mod tests {
             state.catalog[1].fit_gb,
             Some(29.0),
             "B's row keeps its figure"
+        );
+    }
+
+    /// Falsifier: a projection certified for card A must not be reused on card
+    /// B. The cache key carries the target card identity, so the same row and
+    /// argv miss on a different card and hit again on the original card.
+    #[test]
+    fn fit_cache_is_keyed_by_target_card_and_never_reused_across_cards() {
+        let dir = crate::testutil::temp_dir("fit-card-key");
+        let mut state = fit_probe_state();
+        let mut entry = fit_row(&dir, "fit-card-key-row");
+        let key = ActorState::fit_row_key(&entry).expect("probeable row");
+        let program = fit_program(&state);
+        state.catalog = vec![entry.clone()];
+        state.on_fit_row_done(
+            state.fit_gen(),
+            &program,
+            "fit-card-key-row",
+            key,
+            Some("GPU-a"),
+            Ok((30.0, None)),
+        );
+        entry.fit_gb = None;
+        state.refresh_fit_on_admit_for(&mut entry, Some("GPU-a"));
+        assert_eq!(entry.fit_gb, Some(30.0), "the pinned card hits its entry");
+        entry.fit_gb = None;
+        state.refresh_fit_on_admit_for(&mut entry, Some("GPU-b"));
+        assert_eq!(
+            entry.fit_gb, None,
+            "card B must miss the projection certified on card A"
+        );
+        entry.fit_gb = None;
+        state.refresh_fit_on_admit(&mut entry);
+        assert_eq!(
+            entry.fit_gb, None,
+            "single-card mode has a distinct cache identity"
         );
     }
 }

@@ -68,6 +68,7 @@ fn model_json_marks_loaded_rows_and_nobody_else() {
         port: Some(1),
         pid: Some(1),
         need_gib: Some(4.0),
+        card_id: None,
         idle_s: Some(0),
         serve_id: None,
         loading_job: None,
@@ -814,4 +815,165 @@ async fn a_valid_log_limit_still_clamps_to_the_ring_capacity() {
         events.len() <= crate::observability::RING_CAPACITY,
         "the answer can never exceed the ring capacity"
     );
+}
+
+fn pool_mem_witness() -> Arc<dyn VramWitness> {
+    struct PoolWitness {
+        cards: BTreeMap<String, crate::gpu::SelectedGpu>,
+        samples: BTreeMap<String, Result<MemorySample, String>>,
+        single: Result<MemorySample, String>,
+    }
+    #[async_trait::async_trait]
+    impl VramWitness for PoolWitness {
+        fn source(&self) -> String {
+            "scripted-mem".to_string()
+        }
+        async fn sample(&self) -> Result<MemorySample, String> {
+            self.single.clone()
+        }
+        async fn sample_card(&self, card_id: &str) -> Result<MemorySample, String> {
+            self.samples
+                .get(card_id)
+                .cloned()
+                .unwrap_or_else(|| Err("missing card".to_string()))
+        }
+        fn selected_gpu_card(&self, card_id: &str) -> Option<crate::gpu::SelectedGpu> {
+            self.cards.get(card_id).cloned()
+        }
+    }
+    let card = |index: u32, id: &str| {
+        crate::gpu::SelectedGpu::from_card(crate::gpu::GpuCard {
+            index,
+            uuid: id.to_string(),
+            pci_bus_id: format!("0000:{index:02x}:00.0"),
+            name: id.to_string(),
+            total_gib: if index == 0 { 72.0 } else { 16.0 },
+            display_active: Some(index == 1),
+            display_connected: Some(index == 1),
+        })
+    };
+    let sample = MemorySample {
+        total_gib: 72.0,
+        used_gib: 10.0,
+        processes: vec![(7, 10.0)],
+        attribution: AttributionQuality::PerProcess,
+    };
+    Arc::new(PoolWitness {
+        cards: BTreeMap::from([("GPU-a".to_string(), card(0, "GPU-a"))]),
+        samples: BTreeMap::from([("GPU-a".to_string(), Ok(sample.clone()))]),
+        single: Ok(sample),
+    })
+}
+
+fn pool_config_for_mem() -> AppConfig {
+    AppConfig {
+        gpu_mode: crate::config::GpuMode::Pool,
+        gpus: vec![
+            crate::config::GpuCardConfig {
+                id: "GPU-a".to_string(),
+                role: crate::config::CardRole::Compute,
+                reserve_gb: Some(3.0),
+                allow_inference: true,
+                enabled: true,
+            },
+            crate::config::GpuCardConfig {
+                id: "GPU-b".to_string(),
+                role: crate::config::CardRole::Display,
+                reserve_gb: None,
+                allow_inference: false,
+                enabled: true,
+            },
+        ],
+        ..AppConfig::default()
+    }
+}
+
+/// Pool status keeps the legacy top-level `mem` fields and adds `mem.cards[]`.
+/// Each card samples its own witness; an unavailable card carries an honest
+/// code instead of a fake zero.
+#[tokio::test]
+async fn pool_status_adds_mem_cards_and_keeps_legacy_fields() {
+    let state = ApiState::new(
+        pool_config_for_mem(),
+        SchedulerHandle::test_dummy(),
+        crate::listeners::ListenerRegistry::new(),
+        pool_mem_witness(),
+        BootTimings::default(),
+    );
+    let now = Instant::now();
+    let base = SchedulerStatus::empty();
+    let status = SchedulerStatus {
+        slots: vec![SlotStatus {
+            category: CategoryId::Work,
+            index: 0,
+            model: Some("m".to_string()),
+            port: Some(18_109),
+            pid: Some(1),
+            need_gib: Some(4.0),
+            card_id: Some("GPU-a".to_string()),
+            idle_s: Some(1),
+            serve_id: None,
+            loading_job: None,
+            state: "serving".to_string(),
+            launched_at: None,
+            stale_config: None,
+            container_reported_gb: None,
+            booked_ram_gb: None,
+            ram_cost_basis: None,
+            ram_source: None,
+            loaded_at: now,
+        }],
+        ..base
+    };
+    let doc = render_status_document(&state, &status).await;
+    let mem = &doc["mem"];
+    assert_eq!(mem["total_basis"], json!("configured"));
+    assert_eq!(mem["configured_total_gb"], json!(72.0));
+    assert!(mem["observed_used_gb"].is_null());
+    assert_eq!(mem["booked_gb"], json!(0.0));
+    let cards = mem["cards"].as_array().expect("mem.cards array");
+    assert_eq!(cards.len(), 2, "one record per configured card");
+    assert_eq!(cards[0]["id"], json!("GPU-a"));
+    assert_eq!(cards[0]["role"], json!("compute"));
+    assert_eq!(cards[0]["display"], json!(false));
+    assert_eq!(cards[0]["total_gb"], json!(72.0));
+    assert_eq!(cards[0]["observed_used_gb"], json!(10.0));
+    assert_eq!(cards[0]["reserve_gb"], json!(3.0));
+    assert_eq!(cards[0]["booked_gb"], json!(4.0));
+    assert_eq!(cards[0]["attribution"], json!("per_process"));
+    assert_eq!(cards[0]["source"], json!("scripted-mem"));
+    assert!(cards[0]["unavailable_code"].is_null());
+    assert_eq!(cards[1]["id"], json!("GPU-b"));
+    assert_eq!(cards[1]["role"], json!("display"));
+    assert_eq!(cards[1]["display"], json!(true));
+    assert_eq!(cards[1]["reserve_gb"], json!(2.0));
+    assert!(
+        cards[1]["total_gb"].is_null(),
+        "an unavailable card has no total"
+    );
+    assert!(cards[1]["observed_used_gb"].is_null());
+    assert_eq!(cards[1]["unavailable_code"], json!("card_not_found"));
+    assert_eq!(cards[1]["source"], json!("unavailable"));
+}
+
+/// Single-card status keeps the legacy `mem` shape: the `cards` key is absent.
+/// Falsifier: emit `cards` unconditionally and this absent-key assert fails.
+#[tokio::test]
+async fn single_card_status_keeps_the_legacy_mem_shape() {
+    let state = ApiState::new(
+        AppConfig::default(),
+        SchedulerHandle::test_dummy(),
+        crate::listeners::ListenerRegistry::new(),
+        pool_mem_witness(),
+        BootTimings::default(),
+    );
+    let doc = render_status_document(&state, &SchedulerStatus::empty()).await;
+    let mem = &doc["mem"];
+    assert!(
+        mem.get("cards").is_none(),
+        "single mode keeps the old mem shape"
+    );
+    assert_eq!(mem["total_basis"], json!("measured"));
+    assert_eq!(mem["observed_used_gb"], json!(10.0));
+    assert_eq!(mem["source"], json!("scripted-mem"));
 }

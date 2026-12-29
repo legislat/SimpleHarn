@@ -107,6 +107,7 @@ fn release_short_fixture(
                 slot: 0,
                 evicted: false,
                 cost: resident.0,
+                card_id: None,
             }),
             victims: Vec::new(),
             reclaim: Reclaim::default(),
@@ -117,6 +118,8 @@ fn release_short_fixture(
             note: Some("unloaded".to_string()),
             warnings: Vec::new(),
             slot: Some(0),
+            card_id: None,
+            gpu_placement: crate::model::GpuPlacement::Auto,
             queue_fingerprint: None,
         },
     );
@@ -142,6 +145,7 @@ fn release_short_fixture(
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         });
@@ -461,6 +465,7 @@ async fn a_second_non_releasing_blocker_refuses_the_release_park() {
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     });

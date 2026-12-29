@@ -198,6 +198,8 @@ fn seat_spawn(state: &mut ActorState, entry: &ModelEntry, ticket: &SpawnTicket, 
             note: Some("loaded".to_string()),
             warnings: Vec::new(),
             slot: Some(0),
+            card_id: None,
+            gpu_placement: crate::model::GpuPlacement::Auto,
             queue_fingerprint: None,
         },
     );
@@ -218,6 +220,7 @@ fn seat_spawn(state: &mut ActorState, entry: &ModelEntry, ticket: &SpawnTicket, 
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: Some(job_id),
     }];
@@ -405,6 +408,7 @@ fn sampler_ctx(model: &str, engine: &str, ticket: SpawnTicket) -> super::measure
         own_pids: Vec::new(),
         container: None,
         engine: engine.to_string(),
+        card_id: None,
     }
 }
 
@@ -477,6 +481,7 @@ fn resident_on_a_file() -> (
             serve_id: None,
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     }];
@@ -579,6 +584,8 @@ fn seat_spawn_row(
             note: None,
             warnings: Vec::new(),
             slot: Some(0),
+            card_id: None,
+            gpu_placement: crate::model::GpuPlacement::Auto,
             queue_fingerprint: None,
         },
     );
@@ -608,6 +615,7 @@ fn seated_occupant(name: &str, ticket: &SpawnTicket) -> Occupant {
         serve_id: None,
         measure: None,
         live_measured_gb: None,
+        card_id: None,
     }
 }
 
@@ -752,6 +760,7 @@ fn ram_settle_seat(model: &str, need: f64, ram_need: Option<f64>, port: u16) -> 
         serve_id: None,
         measure: None,
         live_measured_gb: None,
+        card_id: None,
     }
 }
 

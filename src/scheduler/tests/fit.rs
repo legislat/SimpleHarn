@@ -871,7 +871,7 @@ fn a_replaced_calculator_voids_every_projection() {
         .fit_versions
         .insert(tool.clone(), "b11669".to_string());
     state.fit_cache.insert(
-        (tool.clone(), 7),
+        (tool.clone(), 7, None),
         FitEntry {
             gib: 31.0,
             fingerprint: None,
@@ -945,6 +945,7 @@ fn a_stale_epoch_fit_answer_is_dropped_at_the_door() {
         &native_fit_tool(&dir),
         "stale-row",
         key,
+        None,
         Ok((31.0, None)),
     );
     assert_eq!(
@@ -969,7 +970,7 @@ async fn an_admit_hit_books_the_projection_a_proven_change_voids_it() {
 
     // Unstat'able model file (both sides absent): no evidence, figure stands.
     state.fit_cache.insert(
-        (native_fit_tool(&dir), key),
+        (native_fit_tool(&dir), key, None),
         FitEntry {
             gib: 31.0,
             fingerprint: None,
@@ -1019,7 +1020,7 @@ async fn an_admit_hit_books_the_projection_a_proven_change_voids_it() {
         size: fresh.size + 1,
     };
     state.fit_cache.insert(
-        (native_fit_tool(&dir), key),
+        (native_fit_tool(&dir), key, None),
         FitEntry {
             gib: 31.0,
             fingerprint: Some(stale_stamp),

@@ -40,6 +40,7 @@ fn serve_id_state(port: u16, generation: u64, serve_id: Option<&str>) -> ActorSt
             serve_id: serve_id.map(str::to_string),
             measure: None,
             live_measured_gb: None,
+            card_id: None,
         }),
         job: None,
     }];

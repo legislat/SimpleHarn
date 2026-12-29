@@ -73,6 +73,10 @@ pub struct SlotStatus {
     pub pid: Option<u32>,
     /// Admission cost of the occupant in GiB.
     pub need_gib: Option<f64>,
+    /// Stable card identity of the occupant or the load targeting this slot in
+    /// pool mode. Absent in single-card mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
     /// Seconds since the occupant was last used (None when empty).
     pub idle_s: Option<u64>,
     /// The engine's self-reported id, when discovered.
@@ -233,6 +237,13 @@ impl ActorState {
                         port: s.occupant.as_ref().map(|o| o.port),
                         pid: s.occupant.as_ref().map(|o| o.ticket.pid),
                         need_gib: s.occupant.as_ref().map(|o| o.need.0),
+                        card_id: s.occupant.as_ref().and_then(|o| o.card_id.clone()).or_else(
+                            || {
+                                s.job.and_then(|job| {
+                                    self.jobs.get(&job).and_then(|job| job.card_id.clone())
+                                })
+                            },
+                        ),
                         idle_s: s.occupant.as_ref().map(|o| {
                             let last = state_last_used(o, &self.last_used);
                             now.duration_since(last).as_secs()
@@ -275,6 +286,7 @@ impl ActorState {
                     gate_target_gib: j.gate_target,
                     port: j.port,
                     serve_id: j.serve_id.clone(),
+                    card_id: j.card_id.clone(),
                     victims_released: j.victims_released.clone(),
                     warnings: j.warnings.clone(),
                     is_fault: fault_of(j.terminal, j.kind, j.outcome.as_deref(), j.error.is_some()),

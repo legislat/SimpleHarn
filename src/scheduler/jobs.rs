@@ -81,6 +81,9 @@ pub struct JobStatus {
     /// snapshotted from the receipt at install time like [`Self::port`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serve_id: Option<String>,
+    /// Stable card identity for a pooled load. Absent in single-card mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
     /// Cross-category victims this job evicted (G13 decision inputs).
     pub victims_released: Vec<String>,
     /// Non-fatal observations (serve_model mismatch).
@@ -192,6 +195,9 @@ pub(super) struct Victim {
     /// True when this victim was a cross-category eviction (vs a same-slot
     /// replacement); recorded in the job ledger (G13).
     pub(super) evicted: bool,
+    /// Stable card identity of the victim. A victim on another card supplies no
+    /// credit to the target card in pool mode.
+    pub(super) card_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize)]
@@ -348,6 +354,11 @@ pub(super) struct Job {
     /// Non-fatal observations recorded during the job (serve_model mismatch...).
     pub(super) warnings: Vec<String>,
     pub(super) slot: Option<usize>,
+    /// Stable card identity this load targets in pool mode. `None` keeps the
+    /// single-card ledger path; auto placement fills it before admission.
+    pub(super) card_id: Option<String>,
+    /// Harness-owned placement intent frozen at registration.
+    pub(super) gpu_placement: crate::model::GpuPlacement,
     /// Engine port snapshotted from the receipt when the serve installed;
     /// `/har/jobs` carries it so an accepted (202) load polls to the same data
     /// the synchronous contract returned inline. `None` until install.

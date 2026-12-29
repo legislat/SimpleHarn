@@ -4,7 +4,7 @@ owner: operator
 status: active
 audience: [user, maintainer]
 source_of_truth_for: [release history]
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-29
 review_trigger: release
 ---
 
@@ -31,6 +31,53 @@ advisory states the same fact the entry states or amends. A historical entry mad
 factually wrong by a later retro-edit receives an appended erratum line, forward-only,
 naming the damage and its date. No shipped bullet is rewritten and no release is
 re-tagged.
+
+## Unreleased (v1.7.2 MVP)
+
+Upgrade urgency: LOW for existing single-card configurations; the pool is
+opt-in. The MVP is implemented cardless and the two-card card window is still
+pending.
+
+### Added
+
+- `gpu_mode: pool` enables the configured `gpus[]` card array. Each card has a
+  stable `id` (GPU UUID or PCI bus ID), an advisory `role` (`compute` or
+  `display`), an optional `reserve_gb` that falls back to `vram_reserve_gb`,
+  `allow_inference`, and `enabled`. Pool mode requires at least two enabled
+  cards. Unknown, duplicate, disabled, display-only, and unresolved bindings
+  refuse by name.
+- Model rows accept the harness-owned `gpu` placement key: `auto` selects one
+  eligible card, and one stable card ID pins one card. List bindings refuse
+  because split models are not included in the MVP. In pool mode an
+  engine-side placement conflict refuses by name.
+- Pool mode samples each card with its own witness and ledger. Admission reads
+  the target card's total, reserve, used, and in-flight bookings. It never sums
+  free VRAM across cards. A victim on another card supplies no credit.
+- Auto placement picks one eligible card deterministically from the enabled
+  pool. It prefers the configured-total match, no display output, largest
+  total, then UUID and index.
+- Engine pinning uses the target card. Process children receive the target
+  card in `CUDA_VISIBLE_DEVICES` and `CUDA_DEVICE_ORDER=PCI_BUS_ID`. Maya
+  normalizes a zero selector; a nonzero scalar or any list other than `[0]`
+  refuses in pool mode. Ninfer rewrites its container device slot to the target
+  card's physical index; a nonzero or multi-device selector refuses in pool
+  mode.
+- `/har/status` keeps the legacy `mem` fields and adds `mem.cards[]` with each
+  card's stable id, role/display, reserve, booked and in-flight figures,
+  observed used memory, attribution, source, and unavailable code. The control
+  page renders one VRAM bar per card and keeps the legacy single bar when
+  `mem.cards[]` is absent.
+
+### Changed
+
+- Pool mode uses the configured card pool instead of `vram_total_gb` for
+  per-card totals. `vram_total_gb` stays the legacy single-card ceiling.
+- Device pinning in pool mode resolves the target card ID. A missing card fails
+  closed instead of borrowing another card's reading.
+
+Fixed: none
+
+Security: none
 
 ## v1.7.1 - 2026-12-26
 

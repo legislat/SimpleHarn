@@ -134,6 +134,7 @@ fn occupied_slot(model: &str, port: u16, loaded_at: Instant) -> SlotStatus {
         port: Some(port),
         pid: Some(1),
         need_gib: Some(4.0),
+        card_id: None,
         idle_s: Some(0),
         serve_id: Some("mock-model".to_string()),
         loading_job: None,

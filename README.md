@@ -4,7 +4,8 @@
 
 SimpleHarn is a local LLM harness for Windows and Linux. On Windows it runs as a
 tray app; the tray is an optional feature and the headless build is the supported
-Linux form. It runs several inference engines on one GPU behind one
+Linux form. It runs several inference engines on one GPU or a configured GPU
+pool behind one
 OpenAI-compatible API. That API is an OpenAI subset: the
 model list plus the chat, completion, and embeddings routes. The
 [compatibility matrix](docs/reference/COMPATIBILITY.md) names the covered surface and the
@@ -20,6 +21,11 @@ binaries: see the GitHub Releases page of this repository. The release
 zip holds `simpleharn.exe`, `SimpleHarn.vbs`, `README.md`, `LICENSE`, and
 `docs/assets/control-page.png`. The Linux tar.gz from the same tag carries the
 headless binary, README, and LICENSE. Models and engine installs are yours.
+
+The unreleased v1.7.2 MVP adds a multi-GPU pool with cardless mock tests. The
+pool pins each model to one card, samples each card with its own witness, and
+shows one VRAM bar per card. It does not split a model across cards. The
+two-card card window is still pending.
 
 A build made from a tagged, clean source tree embeds its exact tag as the
 release identity, and `/har/status` carries both identities: `version` stays
@@ -176,8 +182,9 @@ The four category listeners on ports 8708-8711 answer the OpenAI-compatible API.
 - **Single writer.** The scheduler is the only component that changes slot and budget
   state. Every load and unload passes through one decision point.
 - **The witness is the budget truth.** Admission reads the live VRAM figure from the card,
-  minus a reserve. The harness never books more than the card reports, so it never
-  overcommits.
+  minus a reserve. In pool mode the witness reads the target card only. The harness
+  never books more than the card reports, so it never overcommits. It never sums
+  free VRAM across cards for admission.
 - **Admission is publicly reproducible.** `cargo test --test admission_conformance`
   runs the five scripted-witness invariants without a GPU or model files. The card
   suite stays the hardware proof; the conformance target never replaces it.
@@ -209,8 +216,8 @@ port matrix, the engine port plan, and the eviction rules live in
 ## Control page and tray
 
 The page shows category tabs (each naming its port, loaded resident, inline
-Unload control, and idle auto-unload control), memory bars (observed VRAM,
-the reserve, in-flight bookings, host RAM), per-model rows with Load and
+Unload control, and idle auto-unload control), memory bars (one VRAM bar per card
+in pool mode, observed VRAM, the reserve, in-flight bookings, host RAM), per-model rows with Load and
 Default, recent jobs, and the harness log. A
 rescan re-reads the catalog; a failed action shows its reason once, in a
   dismissible banner between the tabs and the table, or as the job row when the
@@ -332,7 +339,7 @@ Found a problem or have an idea? Open an issue. Contributions are welcome; start
 
 ## Plans
 
-- Multiple GPU support
+- Split models across cards (explicit shares; not included in the pooled MVP)
 - More engines and engine recipes
 - UI and user experience enhancements
 

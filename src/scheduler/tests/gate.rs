@@ -280,6 +280,7 @@ async fn a_floor_no_release_can_reach_refuses_before_the_victim_dies() {
             ticket: ticket.clone(),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 2.0,
         });
     }
@@ -352,6 +353,7 @@ async fn a_need_short_swap_still_takes_the_release_first_path() {
             ticket,
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 2.0,
         });
     }
@@ -1003,6 +1005,7 @@ async fn a_drained_admission_records_the_drain_rung() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -1299,6 +1302,7 @@ async fn a_whole_row_waits_for_every_other_holder_and_evicts_nothing() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -1404,6 +1408,7 @@ async fn a_whole_row_waits_for_every_other_holder_and_evicts_nothing() {
                 serve_id: None,
                 measure: None,
                 live_measured_gb: None,
+                card_id: None,
             }),
             job: None,
         },
@@ -1471,6 +1476,7 @@ async fn a_whole_row_replaces_its_own_slot_and_waits_for_the_rest() {
                     serve_id: None,
                     measure: None,
                     live_measured_gb: None,
+                    card_id: None,
                 }),
                 job: None,
             },
@@ -1491,6 +1497,7 @@ async fn a_whole_row_replaces_its_own_slot_and_waits_for_the_rest() {
                     serve_id: None,
                     measure: None,
                     live_measured_gb: None,
+                    card_id: None,
                 }),
                 job: None,
             },
@@ -1689,6 +1696,7 @@ fn ruling_resident(name: &str, need_gib: f64, live_gib: Option<f64>, port: u16) 
         serve_id: None,
         measure: None,
         live_measured_gb: live_gib,
+        card_id: None,
     }
 }
 
@@ -1731,6 +1739,7 @@ async fn a_same_slot_need_the_releases_cannot_reach_refuses_before_any_release()
             ticket: fold_ticket(18_171),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 24.0078,
         });
     }
@@ -1823,6 +1832,7 @@ async fn a_proven_unreachable_ceiling_names_the_protected_holder_before_the_rele
             ticket: fold_ticket(18_172),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 4.0,
         });
     }
@@ -1904,6 +1914,7 @@ async fn a_ceiling_reachable_target_still_pays_the_release_first() {
             ticket: ticket.clone(),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 13.2,
         });
     }
@@ -1941,6 +1952,7 @@ async fn a_ceiling_reachable_target_still_pays_the_release_first() {
             ticket: ticket.clone(),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 13.2,
         });
     }
@@ -2404,6 +2416,7 @@ async fn a_same_model_candidate_in_another_slot_is_never_counted_as_never_releas
             ticket: fold_ticket(18_210),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 4.0,
         });
     }
@@ -2476,6 +2489,7 @@ async fn the_over_booked_blocker_claims_no_unwitnessed_bytes_in_the_ceiling() {
             ticket: fold_ticket(18_213),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 10.0,
         });
     }
@@ -2534,6 +2548,7 @@ async fn a_foreign_only_bound_names_no_holder_and_points_at_foreign_residents() 
             ticket: fold_ticket(18_215),
             slot: 0,
             evicted: false,
+            card_id: None,
             cost: 13.2,
         });
     }

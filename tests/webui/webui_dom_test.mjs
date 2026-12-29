@@ -462,6 +462,76 @@ const driver = `
       findAll(document.getElementById("sh-header"), "u", "sh-reserve").length === 1,
     vramLabel);
 
+  // Pool mode: one honest bar per card, with role badges, reserve hatch,
+  // booked annotation, source/attribution, and an unavailable card state.
+  {
+    const pooled = JSON.parse(JSON.stringify(fixtures["/har/status"]));
+    pooled.mem.cards = [
+      {
+        id: "GPU-compute", role: "compute", display: false, enabled: true,
+        allow_inference: true, reserve_gb: 2, booked_gb: 3.5, in_flight_gb: 3.5,
+        total_gb: 72, observed_used_gb: 40, attributed_gb: 12.3,
+        attribution: "per_process", source: "NVML", unavailable_code: null,
+      },
+      {
+        id: "GPU-display", role: "display", display: true, enabled: true,
+        allow_inference: false, reserve_gb: 8, booked_gb: 0, in_flight_gb: 0,
+        total_gb: null, observed_used_gb: null, attributed_gb: null,
+        attribution: null, source: "unavailable",
+        unavailable_code: "witness_error",
+      },
+    ];
+    applyState({ ...pooled, models: fixtures["/har/models"].data });
+    const memEl = document.getElementById("sh-header").children[0].children[1];
+    const cardBars = findAll(memEl, "label").filter(function (l) {
+      return textOf(l).indexOf("VRAM ") === 0;
+    });
+    check("pool renders one VRAM bar per readable card", cardBars.length === 1,
+      cardBars.map(textOf).join(" || "));
+    const badges = findAll(memEl, "span", "sh-card-badge").map(textOf);
+    check("pool renders a badge per card",
+      badges.length === 2 &&
+        badges.some((b) => b.indexOf("GPU-compute") >= 0) &&
+        badges.some((b) => b.indexOf("GPU-display") >= 0),
+      badges.join(" || "));
+    const bookedBadges = findAll(memEl, "span", "sh-card-booked").map(textOf);
+    check("pool shows the booked value",
+      bookedBadges.length === 1 && bookedBadges[0].indexOf("booked 3.5 GiB") >= 0,
+      bookedBadges.join(" || "));
+    check("pool keeps the reserve hatch",
+      findAll(memEl, "u", "sh-reserve").length === 1,
+      String(findAll(memEl, "u", "sh-reserve").length));
+    const computeTitle = fullText(cardBars[0]);
+    check("pool bar names card, source, attribution, booked, reserve",
+      computeTitle.indexOf("card GPU-compute, compute") >= 0 &&
+        computeTitle.indexOf("NVML; attributed 12.3 GiB") >= 0 &&
+        computeTitle.indexOf("booked 3.5 GiB") >= 0 &&
+        computeTitle.indexOf("hatched = 2.0 GiB reserve") >= 0,
+      computeTitle);
+    check("pool states the unavailable card honestly",
+      textOf(memEl).indexOf("Card GPU-display memory unavailable (witness_error)") >= 0 &&
+        textOf(memEl).indexOf("GPU-display memory unavailable") >= 0,
+      textOf(memEl));
+
+    // A memory-only card tick patches the existing bars in place, without a
+    // full-page repaint or a scroll jump.
+    const poolMain = document.getElementById("sh-main");
+    poolMain.children[0].__keeper = "pool-still-mine";
+    globalThis.window.scrollY = 999;
+    fixtures["/har/status"].mem.cards = pooled.mem.cards;
+    fixtures["/har/status"].mem.cards[0].observed_used_gb = 42.5;
+    await refresh();
+    check("pool card tick updates the bar text",
+      textOf(document.getElementById("sh-header")).indexOf("42.5") >= 0,
+      textOf(document.getElementById("sh-header")).slice(0, 100));
+    check("pool card tick does not repaint the page",
+      poolMain.children[0].__keeper === "pool-still-mine");
+    check("pool card tick leaves the scroll alone", globalThis.window.scrollY === 999);
+    delete fixtures["/har/status"].mem.cards;
+    await refresh();
+    applyState({ ...fixtures["/har/status"], models: fixtures["/har/models"].data });
+  }
+
   // A5: Model Engine Ctx Cost Files Cat CPU actions = 8 columns.
   const workModels = fixtures["/har/models"].data.filter((m) => m.category === "WORK");
   const workTab = findAll(document.getElementById("sh-header"), "button", "sh-tab")[0];

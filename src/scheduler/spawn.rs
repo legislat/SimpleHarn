@@ -47,15 +47,19 @@ impl ActorState {
             return self.spawn_ram_settle_task(job_id);
         }
         let tolerance = self.cfg.witness_tolerance_gb;
-        let reserve = self.cfg.vram_reserve_gb;
-        let Some((gate, model)) = self
-            .jobs
-            .get(&job_id)
-            .map(|job| (job.gate_target.unwrap_or(0.0), job.model.clone()))
-        else {
+        let Some((gate, model, card_id)) = self.jobs.get(&job_id).map(|job| {
+            (
+                job.gate_target.unwrap_or(0.0),
+                job.model.clone(),
+                job.card_id.clone(),
+            )
+        }) else {
             self.log_invariant_missing_job(job_id, "card settle task");
             return false;
         };
+        let reserve = card_id
+            .as_deref()
+            .map_or(self.cfg.vram_reserve_gb, |card| self.card_reserve_gb(card));
         // The figure the window actually compares: the planned gate plus the reserve
         // band the admit-time gate subtracted, so the swap path keeps the same guard
         // band as the no-release path.
@@ -67,7 +71,7 @@ impl ActorState {
         let handle = tokio::spawn(async move {
             let started = Instant::now();
             loop {
-                match witness.sample().await {
+                match witness.sample_for_card(card_id.as_deref()).await {
                     Ok(sample) => {
                         // The admission gate's negative-reading rule rides this
                         // decision point too: `free_gib()` clamps its FLOOR, so
@@ -118,7 +122,10 @@ impl ActorState {
                     }
                 }
                 if started.elapsed() >= deadline {
-                    let numbers = match witness.sample().await {
+                    let card_label = card_id
+                        .as_deref()
+                        .map_or_else(String::new, |card| format!("card `{card}`: "));
+                    let numbers = match witness.sample_for_card(card_id.as_deref()).await {
                         Ok(sample) if sample.used_gib < 0.0 => {
                             // The timeout names the garbage it actually saw —
                             // never the inflated free the clamp would have
@@ -135,7 +142,7 @@ impl ActorState {
                                 "settle timeout: the witness only ever answered garbage"
                             );
                             format!(
-                                "unreadable witness reading during settle: {} GiB used",
+                                "{card_label}unreadable witness reading during settle: {} GiB used",
                                 sample.used_gib
                             )
                         }
@@ -144,7 +151,7 @@ impl ActorState {
                             // G13: the figures the window actually compared, reserve
                             // band named inside the required figure.
                             let msg = format!(
-                                "{:.1} GiB free after release, {:.1} GiB required incl. {:.1} GiB reserve (used {:.1} of {:.1})",
+                                "{card_label}{:.1} GiB free after release, {:.1} GiB required incl. {:.1} GiB reserve (used {:.1} of {:.1})",
                                 observed_free, required, reserve, sample.used_gib, sample.total_gib
                             );
                             // The load that never spawned must still be readable
@@ -166,7 +173,7 @@ impl ActorState {
                             tracing::warn!(%job_id, %model, reason = %reason, gate_gib = gate,
                                 reserve_gib = reserve, required_gib = required,
                                 "settle timeout: the witness never answered again");
-                            format!("witness lost during settle: {reason}")
+                            format!("{card_label}witness lost during settle: {reason}")
                         }
                     };
                     let _ = tx.send(ActorMsg::Event {
@@ -372,7 +379,7 @@ impl ActorState {
         let mut spec = adapter
             .spec(&entry, engine_port)
             .map_err(SchedulerError::from)?;
-        self.pin_spec_to_selected_gpu(&mut spec, &entry)?;
+        self.pin_spec_to_selected_gpu(job_id, &mut spec, &entry)?;
         Ok((spec, entry))
     }
 
@@ -404,11 +411,36 @@ impl ActorState {
     /// leaves the spec unchanged.
     fn pin_spec_to_selected_gpu(
         &self,
+        job_id: JobId,
         spec: &mut LaunchSpec,
         entry: &ModelEntry,
     ) -> Result<(), EngineError> {
-        let Some(selected) = self.witness.selected_gpu() else {
-            return Ok(());
+        let selected = if self.pool_mode() {
+            let Some(card_id) = self.jobs.get(&job_id).and_then(|job| job.card_id.clone()) else {
+                return Err(EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason: "pool launch has no target card; the harness refuses to guess a \
+                             device pin"
+                        .to_string(),
+                });
+            };
+            let Some(selected) = self.witness.selected_gpu_card(&card_id) else {
+                return Err(EngineError::Rejected {
+                    engine: entry.engine.clone(),
+                    model: entry.name.clone(),
+                    reason: format!(
+                        "target card `{card_id}` could not be resolved by the witness; a missing \
+                         card fails closed"
+                    ),
+                });
+            };
+            selected
+        } else {
+            let Some(selected) = self.witness.selected_gpu() else {
+                return Ok(());
+            };
+            selected
         };
         if entry.engine == crate::ownership::NINFER_ENGINE {
             let Some(script) = spec.script.as_mut() else {
@@ -481,7 +513,18 @@ impl ActorState {
             });
         }
         let normalized = match crate::engine::maya::normalize_pinned_gpu_selector(&profile.text) {
-            Ok(Some(text)) => text,
+            Ok(Some(text)) => {
+                if self.pool_mode() {
+                    return Err(EngineError::Rejected {
+                        engine: entry.engine.clone(),
+                        model: entry.name.clone(),
+                        reason: "maya_config.gpu selects a device while harness `gpu` placement \
+                                 owns the card in pool mode; the harness refuses the conflict"
+                            .to_string(),
+                    });
+                }
+                text
+            }
             Ok(None) => return Ok(()),
             Err(reason) => {
                 return Err(EngineError::Rejected {
@@ -810,6 +853,7 @@ impl ActorState {
                         slot: job.slot.unwrap_or(0),
                         evicted: false,
                         cost: 0.0,
+                        card_id: job.card_id.clone(),
                     });
                 }
             }

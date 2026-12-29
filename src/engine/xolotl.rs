@@ -1296,6 +1296,7 @@ mod tests {
             serve_model: Some("ds41-flash".to_string()),
             file: None,
             raw: raw(pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

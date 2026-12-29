@@ -1587,6 +1587,7 @@ mod tests {
             serve_model: Some("served".to_string()),
             file: None,
             raw: raw(&pairs),
+            gpu: crate::model::GpuPlacement::Auto,
         }
     }
 

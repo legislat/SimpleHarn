@@ -377,6 +377,7 @@ async fn a_young_ram_holder_is_a_min_turn_blocker_never_a_same_slot_wall() {
         serve_id: None,
         measure: None,
         live_measured_gb: None,
+        card_id: None,
     };
     let write_row = |name: &str, ram_gb: &str, min_turn: Option<&str>| {
         let yaml = dir.join(format!("{name}.yaml"));

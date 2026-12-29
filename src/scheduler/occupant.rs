@@ -252,7 +252,7 @@ impl ActorState {
             "xolotl" => "/metrics",
             _ => return None,
         };
-        let sample = witness.sample().await.ok()?;
+        let sample = witness.sample_for_card(ctx.card_id.as_deref()).await.ok()?;
         let status = runtime
             .engine_status_json(ctx.ticket.port, status_path)
             .await;
@@ -378,7 +378,7 @@ impl ActorState {
             if tokio::time::Instant::now() >= deadline {
                 return;
             }
-            let Ok(sample) = witness.sample().await else {
+            let Ok(sample) = witness.sample_for_card(ctx.card_id.as_deref()).await else {
                 return; // a witness that cannot answer yields no measurement,
                         // never a false one — same posture as the witness loop
             };
@@ -798,6 +798,7 @@ mod tests {
             own_pids: Vec::new(),
             container: None,
             engine: engine.to_string(),
+            card_id: None,
         }
     }
 

@@ -6,7 +6,7 @@
 //! `mod.rs` beside the `ApiState` watch channel they drive.
 
 use crate::model::ModelEntry;
-use crate::scheduler::{SchedulerError, SchedulerStatus};
+use crate::scheduler::{JobKind, SchedulerError, SchedulerStatus};
 use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
@@ -417,45 +417,49 @@ async fn mem_section(state: &ApiState, scheduler: &crate::scheduler::SchedulerSt
     let booked_gb = crate::scheduler::booking_gibs(&scheduler.jobs);
     let container_reported_gb = container_reported_gb(scheduler);
     let ram = crate::witness::ram_sample();
-    let mut section = match state.witness.sample().await {
-        Ok(sample) if sample.total_gib.is_finite() && sample.used_gib.is_finite() => {
-            let attributed = sample.process_total_gib();
-            json!({
-                "total_gb": sample.total_gib,
-                // The witness answered: `total_gb` is the card's own figure.
-                "total_basis": "measured",
-                // The configured budget always rides beside the measured figure,
-                // so a client never has to infer it from the config file.
-                "configured_total_gb": state.config.vram_total_gb,
-                "reserve_gb": state.config.vram_reserve_gb,
-                "booked_gb": booked_gb,
-                "observed_used_gb": sample.used_gib,
-                // What NVML accounted across all processes, or `null` when it
-                // answered with no usable per-process figures at all (WDDM
-                // degradation): absence, never a fake 0.0 GiB.
-                "attributed_gb": (attributed > 0.0).then_some(attributed),
-                // The witness's own answer to "could per-process bytes be
-                // obtained" — the page's label must come from the witness, never
-                // inferred from whether a number happened to be present (an idle
-                // card legitimately has `attributed_gb: null` and `per_process`
-                // capability at the same time).
-                "attribution": sample.attribution.as_str(),
-                // What the loaded containers said they reserved, summed over
-                // the currently loaded models' `engine_report` figures only —
-                // `null` when no loaded model has a self-report. Display and
-                // cross-check against `observed_used_gb`; never a gate input.
-                "container_reported_gb": container_reported_gb,
-                "source": state.witness.source(),
-                "unavailable_code": null,
-            })
-        }
-        Ok(_) => {
-            tracing::debug!("memory witness returned a non-finite total or used figure");
-            unavailable_mem_section(state, booked_gb, container_reported_gb, "non_finite")
-        }
-        Err(reason) => {
-            tracing::debug!(reason = %reason, "memory witness unavailable");
-            unavailable_mem_section(state, booked_gb, container_reported_gb, "witness_error")
+    let mut section = if state.config.gpu_mode == crate::config::GpuMode::Pool {
+        pool_mem_section(state, scheduler, booked_gb, container_reported_gb).await
+    } else {
+        match state.witness.sample().await {
+            Ok(sample) if sample.total_gib.is_finite() && sample.used_gib.is_finite() => {
+                let attributed = sample.process_total_gib();
+                json!({
+                    "total_gb": sample.total_gib,
+                    // The witness answered: `total_gb` is the card's own figure.
+                    "total_basis": "measured",
+                    // The configured budget always rides beside the measured figure,
+                    // so a client never has to infer it from the config file.
+                    "configured_total_gb": state.config.vram_total_gb,
+                    "reserve_gb": state.config.vram_reserve_gb,
+                    "booked_gb": booked_gb,
+                    "observed_used_gb": sample.used_gib,
+                    // What NVML accounted across all processes, or `null` when it
+                    // answered with no usable per-process figures at all (WDDM
+                    // degradation): absence, never a fake 0.0 GiB.
+                    "attributed_gb": (attributed > 0.0).then_some(attributed),
+                    // The witness's own answer to "could per-process bytes be
+                    // obtained" — the page's label must come from the witness, never
+                    // inferred from whether a number happened to be present (an idle
+                    // card legitimately has `attributed_gb: null` and `per_process`
+                    // capability at the same time).
+                    "attribution": sample.attribution.as_str(),
+                    // What the loaded containers said they reserved, summed over
+                    // the currently loaded models' `engine_report` figures only —
+                    // `null` when no loaded model has a self-report. Display and
+                    // cross-check against `observed_used_gb`; never a gate input.
+                    "container_reported_gb": container_reported_gb,
+                    "source": state.witness.source(),
+                    "unavailable_code": null,
+                })
+            }
+            Ok(_) => {
+                tracing::debug!("memory witness returned a non-finite total or used figure");
+                unavailable_mem_section(state, booked_gb, container_reported_gb, "non_finite")
+            }
+            Err(reason) => {
+                tracing::debug!(reason = %reason, "memory witness unavailable");
+                unavailable_mem_section(state, booked_gb, container_reported_gb, "witness_error")
+            }
         }
     };
     // A1: host RAM is informational context next to the VRAM bars (§0.4 keeps it
@@ -483,6 +487,101 @@ async fn mem_section(state: &ApiState, scheduler: &crate::scheduler::SchedulerSt
         );
     }
     section
+}
+
+/// Pool-mode memory block: legacy fields stay present, and `cards[]` carries one
+/// record per configured card. Each card samples its own witness; no aggregate
+/// free VRAM is computed or reported as truth.
+async fn pool_mem_section(
+    state: &ApiState,
+    scheduler: &crate::scheduler::SchedulerStatus,
+    booked_gb: f64,
+    container_reported_gb: Option<f64>,
+) -> Value {
+    let mut installed: BTreeMap<String, f64> = BTreeMap::new();
+    for slot in &scheduler.slots {
+        if let Some(card_id) = slot.card_id.as_ref() {
+            *installed.entry(card_id.clone()).or_insert(0.0) += slot.need_gib.unwrap_or(0.0);
+        }
+    }
+    let mut in_flight: BTreeMap<String, f64> = BTreeMap::new();
+    for job in &scheduler.jobs {
+        if job.kind == JobKind::Load
+            && !job.terminal
+            && job.state.reserves_vram()
+            && job.card_id.is_some()
+        {
+            *in_flight
+                .entry(job.card_id.clone().unwrap_or_default())
+                .or_insert(0.0) += job.need_gib.unwrap_or(0.0);
+        }
+    }
+    let mut cards = Vec::with_capacity(state.config.gpus.len());
+    for card in &state.config.gpus {
+        let id = card.id.trim().to_string();
+        let card_installed = installed.get(&id).copied().unwrap_or(0.0);
+        let card_in_flight = in_flight.get(&id).copied().unwrap_or(0.0);
+        let mut entry = json!({
+            "id": id,
+            "role": card.role.to_string(),
+            "display": card.role == crate::config::CardRole::Display,
+            "enabled": card.enabled,
+            "allow_inference": card.allow_inference,
+            "reserve_gb": state.config.card_reserve_gb(card),
+            "booked_gb": card_installed + card_in_flight,
+            "in_flight_gb": card_in_flight,
+            "total_gb": null,
+            "observed_used_gb": null,
+            "attributed_gb": null,
+            "attribution": null,
+            "source": "unavailable",
+            "unavailable_code": null,
+        });
+        if !card.enabled {
+            entry["source"] = json!("disabled");
+            entry["unavailable_code"] = json!("disabled");
+            cards.push(entry);
+            continue;
+        }
+        match state.witness.sample_card(&id).await {
+            Ok(sample) if sample.total_gib.is_finite() && sample.used_gib.is_finite() => {
+                let attributed = sample.process_total_gib();
+                entry["total_gb"] = json!(sample.total_gib);
+                entry["observed_used_gb"] = json!(sample.used_gib);
+                entry["attributed_gb"] = json!((attributed > 0.0).then_some(attributed));
+                entry["attribution"] = json!(sample.attribution.as_str());
+                entry["source"] = json!(state.witness.card_source(&id));
+            }
+            Ok(_) => {
+                tracing::debug!(card_id = %id, "card witness returned a non-finite figure");
+                entry["unavailable_code"] = json!("non_finite");
+            }
+            Err(reason) => {
+                tracing::debug!(card_id = %id, reason = %reason, "card witness unavailable");
+                entry["unavailable_code"] =
+                    json!(if state.witness.selected_gpu_card(&id).is_none() {
+                        "card_not_found"
+                    } else {
+                        "witness_error"
+                    });
+            }
+        }
+        cards.push(entry);
+    }
+    json!({
+        "total_gb": state.config.vram_total_gb,
+        "total_basis": "configured",
+        "configured_total_gb": state.config.vram_total_gb,
+        "reserve_gb": state.config.vram_reserve_gb,
+        "booked_gb": booked_gb,
+        "observed_used_gb": null,
+        "attributed_gb": null,
+        "attribution": null,
+        "container_reported_gb": container_reported_gb,
+        "source": "per_card",
+        "unavailable_code": null,
+        "cards": cards,
+    })
 }
 
 /// The no-sample memory block. `total_gb` stays numeric for compatibility, but
