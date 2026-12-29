@@ -381,14 +381,23 @@ function renderMemory(status) {
     const index = Number.isInteger(card.index) ? "GPU" + card.index : null;
     const raw = String(card.name || "").trim();
     if (!raw) return card.id || "card";
-    const shortName = raw
+    const stripped = raw
       .replace(/^NVIDIA\s+/i, "")
       .replace(/^GeForce\s+/i, "")
       .replace(/\b\d+\s*GB\b.*$/i, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "")
-      .toUpperCase();
+      .trim();
+    if (!stripped) return card.id || "card";
+    const tokens = stripped.split(/\s+/).filter(Boolean);
+    const numberAt = tokens.findIndex((token) => /^\d+$/.test(token));
+    let ordered = tokens;
+    if (numberAt >= 0 && tokens.some((token) => token.toUpperCase() === "RTX")) {
+      ordered = ["RTX", tokens[numberAt]];
+      tokens.forEach((token, at) => {
+        if (at === numberAt || token.toUpperCase() === "RTX") return;
+        ordered.push(token);
+      });
+    }
+    const shortName = ordered.map((token) => token.toUpperCase()).join("-");
     if (!shortName) return card.id || "card";
     return index ? `${index}-${shortName}` : shortName;
   };

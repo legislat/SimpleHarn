@@ -493,7 +493,7 @@ const driver = `
     const badges = findAll(memEl, "span", "sh-card-badge").map(textOf);
     check("pool renders a badge per card",
       badges.length === 2 &&
-        badges.some((b) => b.indexOf("GPU1-RTX-PRO-5000") >= 0) &&
+        badges.some((b) => b.indexOf("GPU1-RTX-5000-PRO") >= 0) &&
         badges.some((b) => b.indexOf("GPU0-RTX-5070-TI") >= 0),
       badges.join(" || "));
     const bookedBadges = findAll(memEl, "span", "sh-card-booked").map(textOf);
@@ -509,7 +509,7 @@ const driver = `
       String(findAll(memEl, "u", "sh-reserve").length));
     const computeTitle = fullText(cardBars[0]);
     check("pool bar names card, source, attribution, booked, reserve",
-      computeTitle.indexOf("card GPU1-RTX-PRO-5000, compute") >= 0 &&
+      computeTitle.indexOf("card GPU1-RTX-5000-PRO, compute") >= 0 &&
         computeTitle.indexOf("NVML; attributed 12.3 GiB") >= 0 &&
         computeTitle.indexOf("booked 3.5 GiB") >= 0 &&
         computeTitle.indexOf("hatched = 2.0 GiB reserve") >= 0,

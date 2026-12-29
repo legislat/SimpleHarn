@@ -1816,7 +1816,7 @@ async fn pooled_refusals_name_cards_by_short_model_label() {
         .await
         .expect_err("both cards are short");
     let message = error.to_string();
-    assert!(message.contains("card `GPU1-RTX-PRO-5000`"), "{message}");
+    assert!(message.contains("card `GPU1-RTX-5000-PRO`"), "{message}");
     assert!(message.contains("card `GPU0-RTX-5070-TI`"), "{message}");
     assert!(
         !message.contains(pro_id) && !message.contains(display_id),

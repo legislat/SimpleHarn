@@ -103,7 +103,7 @@ pub enum RowPlacement {
 }
 
 /// Returns the short operator-facing label for a card, matching the control
-/// page: `GPU<index>-<model>` (for example `GPU1-RTX-PRO-5000`), or the stable
+/// page: `GPU<index>-<model>` (for example `GPU1-RTX-5000-PRO`), or the stable
 /// configured id when the card has no resolved inventory metadata.
 ///
 /// The label is deliberately derived from NVML metadata rather than the raw
@@ -126,7 +126,10 @@ pub(crate) fn card_label(card_id: &str, selected: Option<&SelectedGpu>) -> Strin
 
 /// Reduces an NVML model name to the short uppercase badge component:
 /// `NVIDIA GeForce RTX 5070 Ti` -> `RTX-5070-TI`,
-/// `NVIDIA RTX PRO 5000 72GB Blackwell` -> `RTX-PRO-5000`.
+/// `NVIDIA RTX PRO 5000 72GB Blackwell` -> `RTX-5000-PRO`.
+///
+/// The numeric model is placed before the variant tokens so every RTX card
+/// follows one `RTX-<number>-<variant>` shape.
 fn short_card_model_name(name: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for token in name.split_whitespace() {
@@ -144,7 +147,25 @@ fn short_card_model_name(name: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    Some(parts.join("-").to_ascii_uppercase())
+    let number = parts
+        .iter()
+        .position(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    let Some(number) = number else {
+        return Some(parts.join("-").to_ascii_uppercase());
+    };
+    if !parts.iter().any(|part| part.eq_ignore_ascii_case("RTX")) {
+        return Some(parts.join("-").to_ascii_uppercase());
+    }
+    let mut ordered: Vec<&str> = Vec::with_capacity(parts.len());
+    ordered.push("RTX");
+    ordered.push(parts[number]);
+    for (index, part) in parts.iter().enumerate() {
+        if index == number || part.eq_ignore_ascii_case("RTX") {
+            continue;
+        }
+        ordered.push(part);
+    }
+    Some(ordered.join("-").to_ascii_uppercase())
 }
 
 /// True for a VRAM-capacity token such as `72GB`; such tokens and anything
@@ -844,7 +865,7 @@ mod tests {
             display_active: Some(false),
             display_connected: Some(false),
         });
-        assert_eq!(card_label("GPU-pro", Some(&pro)), "GPU1-RTX-PRO-5000");
+        assert_eq!(card_label("GPU-pro", Some(&pro)), "GPU1-RTX-5000-PRO");
 
         let display = SelectedGpu::from_card(GpuCard {
             index: 0,
