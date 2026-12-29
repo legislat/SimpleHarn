@@ -81,7 +81,10 @@ pending.
 - Device pinning in pool mode resolves the target card ID. A missing card fails
   closed instead of borrowing another card's reading.
 
-Fixed: none
+### Fixed
+
+- CPU-resident rows (`cpu_offload: true`) load in pool mode without requiring a
+  GPU target card or receiving a CUDA pin.
 
 Security: none
 

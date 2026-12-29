@@ -417,6 +417,11 @@ impl ActorState {
         spec: &mut LaunchSpec,
         entry: &ModelEntry,
     ) -> Result<(), EngineError> {
+        // A CPU-resident row runs on the host ladder and owns no card. It must
+        // not require a pool target card just to launch a CPU-only engine.
+        if entry.resource() == crate::model::Resource::Ram {
+            return Ok(());
+        }
         let selected = if self.pool_mode() {
             let Some(card_id) = self.jobs.get(&job_id).and_then(|job| job.card_id.clone()) else {
                 return Err(EngineError::Rejected {

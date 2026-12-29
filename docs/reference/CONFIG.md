@@ -100,6 +100,8 @@ inert: they change nothing, warn nothing, and grant nothing.
   credit. The pool MVP does not split a model. Refusals and job logs label a
   resolved card by its NVML index and short model name (for example
   `GPU1-RTX-PRO-5000`); an unresolved card keeps its stable configured id.
+  CPU-resident rows (`cpu_offload: true`) stay on the host RAM ladder and launch
+  without a target card or a CUDA pin.
 
 When NVML inventory cannot answer, `single_auto` uses `device_index` and logs
 the fallback. The witness samples only the selected card. In pool mode the

@@ -246,6 +246,42 @@ fn selected_card_witness(card_id: &str, index: u32) -> Arc<dyn crate::budget::Vr
     )])))
 }
 
+/// A CPU-resident row owns no GPU: pool mode must not require a target card
+/// for it and must not pin it to a card's CUDA environment.
+/// Falsifier: on the pre-fix path pool mode refuses the launch with
+/// "pool launch has no target card".
+#[test]
+fn pool_cpu_resident_row_skips_gpu_pinning() {
+    let witness = selected_card_witness("GPU-a", 0);
+    let adapter = Arc::new(StubAdapter {
+        engine: "llama",
+        script: None,
+        container: None,
+        rendered_profile: None,
+    }) as Arc<dyn EngineAdapter>;
+    let (state, job_id) = preflight_state_for_engine(
+        free_port(),
+        pool_config(),
+        witness,
+        adapter,
+        "llama",
+        "cpu-row",
+        &[("cpu_offload", "true"), ("ram_gb", "10")],
+    );
+    let (spec, entry) = state
+        .preflight_spec(job_id)
+        .expect("a CPU-resident row launches without a GPU target card");
+    assert_eq!(entry.resource(), crate::model::Resource::Ram);
+    assert!(
+        !spec.env.contains_key("CUDA_VISIBLE_DEVICES"),
+        "a CPU-resident row must not receive a GPU pin"
+    );
+    assert!(
+        !spec.env.contains_key("CUDA_DEVICE_ORDER"),
+        "a CPU-resident row must not receive a CUDA device order"
+    );
+}
+
 fn free_port() -> u16 {
     let picked = std::net::TcpListener::bind("127.0.0.1:0").expect("pick a free port");
     let port = picked.local_addr().expect("addr").port();
