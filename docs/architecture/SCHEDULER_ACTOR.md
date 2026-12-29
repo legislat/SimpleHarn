@@ -13,8 +13,8 @@ review_trigger: behavior-change, new-decision, release
 Up: [docs/DOCS_README.md](../DOCS_README.md). This document owns the approved
 multi-GPU scheduler actor model. This document defines the durable target for
 v1.7.2 and v1.8.0. This document does not describe shipped behavior. The
-shipped v1.7.1 remains single-card. The operator approved the model on
-2026-12-29. The ruling
+shipped v1.7.1 remains single-card; the shipped v1.7.2 MVP is the one-card
+pool. The operator approved the model on 2026-12-29. The ruling
 lives in [DECISIONS.md](DECISIONS.md). Shipped architecture lives in
 [OVERVIEW.md](OVERVIEW.md). Binding invariants live in
 [DOCTRINE.md](DOCTRINE.md).
@@ -25,14 +25,14 @@ lives in [DECISIONS.md](DECISIONS.md). Shipped architecture lives in
   not pool cards, split a model, or render a second card. It includes GPU
   inventory, automatic one-card selection, manual selection, child-process
   pinning, and the Ninfer device pin.
-- Current tree v1.7.2 MVP: cardless per-card witness and ledger, explicit
-  pinning, one-card auto placement, per-card reserves, and per-card UI. The MVP
-  excludes split. The two-card card window and release tag are pending.
+- Shipped v1.7.2 MVP: cardless per-card witness and ledger, explicit pinning,
+  one-card auto placement, per-card reserves, and per-card UI. The MVP excludes
+  split; the two-card card window passed.
 - Approved target v1.8.0: atomic split reservation in the same actor. It adds
   an arbitrary enabled card set and auto placement with the candidate policy in
   section 6. Split bindings exist only for tested engines.
-- This document describes the approved target model. It does not claim that the
-  full split target has shipped.
+- This document describes the approved target model. The v1.7.2 MVP implements
+  the one-card pool; the full split target has not shipped.
 
 ## 2. Single-writer rule
 
@@ -316,18 +316,19 @@ v1.8.0. Keep events as notifications and keep the actor state as truth.
 | Release | Placement | Admission | UI | Split |
 |---|---|---|---|---|
 | v1.7.1 shipped | One card | GPU inventory, automatic and manual selection, child pinning, one witness, and one ledger | One VRAM bar | No |
-| v1.7.2 MVP cardless | `One(CardId)` | Per-card witness and ledger, pinning, one-card auto, per-card reserves | Per-card bars | No |
+| v1.7.2 MVP shipped | `One(CardId)` | Per-card witness and ledger, pinning, one-card auto, per-card reserves | Per-card bars | No |
 | v1.8.0 approved target | `One(CardId)` or `Split(shares)` | Atomic split reservation in the same actor, arbitrary enabled card set, auto candidate policy, all-or-nothing | Full card UI | Explicit for tested engines only |
 
-- v1.7.2 uses the actor for per-card ledgers, pinning, one-card auto placement,
-  and per-card UI. It refuses split.
+- The shipped v1.7.2 MVP uses the actor for per-card ledgers, pinning, one-card
+  auto placement, and per-card UI. It refuses split.
 - v1.8.0 adds explicit split bindings, per-card shares, an arbitrary enabled
   card set, and auto placement with the candidate policy in section 6. The actor
   books every share in one turn or books none. Release settles per card and
   terminalizes together. An untested engine split refuses.
 - Shipped v1.7.1 includes GPU inventory, automatic one-card selection, manual
   selection, child-process pinning, and the Ninfer device pin. It remains
-  single-card. This document does not claim that v1.7.2 or v1.8.0 have shipped.
+  single-card. Shipped v1.7.2 adds the one-card pool; v1.8.0's full split model
+  has not shipped.
 
 ## 11. Glossary
 

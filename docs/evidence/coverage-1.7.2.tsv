@@ -1,0 +1,10 @@
+556a6a34a87ce94920b387e42189d0f9057ac51b	internal: Maya timeout test assertion	no
+c6daa864ffe2465b97fb730ee0d6d2fe1d719b49	bullet: multi-GPU pool MVP and per-card witness/ledger	no
+7934abc1ba35f611c9a25c90e583370ba9909d43	bullet: pool card labels use short model names	no
+7579edeef080489c30927e58833316c60521e457	bullet: pool memory bars share one label/bar/value track	no
+057cd182f7b4528192cd2f2729e982750adece8f	bullet: card labels in admission refusals and job logs	no
+aa9041852416f5d31d4ba058658a4abff2f05e3a	bullet: CPU-resident rows load in pool mode without a GPU target card	no
+966c2372932a521df64b27721426f2458ef14665	bullet: auto placement counts same-card victims	no
+44631b661617637f597027e817e112f282cac342	bullet: unified RTX-number-variant card labels	no
+6087f3d42d32ba26d1839e10630aaf545f71ff38	bullet: RAM label uses the card badge style	no
+03a8c8a35f05a55d08a65e47d54f519b8a4d2c87	bullet: single-slot Basalt rows omit max-running	no

@@ -32,11 +32,11 @@ factually wrong by a later retro-edit receives an appended erratum line, forward
 naming the damage and its date. No shipped bullet is rewritten and no release is
 re-tagged.
 
-## Unreleased (v1.7.2 MVP)
+## v1.7.2 - 2026-12-29
 
-Upgrade urgency: LOW for existing single-card configurations; the pool is
-opt-in. The MVP is implemented cardless and the two-card card window is still
-pending.
+Upgrade urgency: LOW for existing single-card configurations; the GPU pool is
+opt-in. The MVP is implemented cardless and verified by the two-card card
+window. Model split is not included.
 
 ### Added
 
@@ -93,6 +93,8 @@ pending.
 - Basalt rows with `basalt_parallel: 1` omit the staged model-entry
   `max-running` key; Basalt 0.12.0 GLM rows accept the config and the server
   uses its default one slot. Values above `1` still render `max-running`.
+- The lockfile moves `field-offset` from the yanked `0.3.6` release to `0.3.8`,
+  restoring the `deny` pass.
 
 Security: none
 

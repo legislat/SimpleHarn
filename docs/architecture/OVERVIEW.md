@@ -56,11 +56,12 @@ One harness process, one tokio runtime, plus OS-level children:
   a load. The actor loop, command channel, and state owner stay in `mod.rs`;
   the method clusters live in child modules (`admission`, `catalog`,
   `commands`, `events`, `fit`, `measured`, `occupant`, `spawn`, `status`).
-- Multi-GPU scheduler target - [SCHEDULER_ACTOR.md](SCHEDULER_ACTOR.md)
-  defines the approved single-writer actor model for v1.7.2 and v1.8.0. One
-  actor owns all mutable scheduler state, each card has its own witness and
-  ledger, and v1.8.0 adds atomic split reservation in the same actor. The
-  shipped v1.7.1 remains single-card. The target model is not shipped.
+- Multi-GPU scheduler - [SCHEDULER_ACTOR.md](SCHEDULER_ACTOR.md) defines the
+  approved single-writer actor model for v1.7.2 and v1.8.0. One actor owns all
+  mutable scheduler state, each card has its own witness and ledger, and v1.8.0
+  adds atomic split reservation in the same actor. The shipped v1.7.1 remains
+  single-card; the shipped v1.7.2 MVP implements the one-card pool; split has
+  not shipped.
 - HTTP tasks - four category listeners, all served from `src/api/mod.rs`
   over axum routers (`api::ApiState`). The control-category listener also
   serves the `/har/*` control surface (section 7).
