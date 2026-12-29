@@ -122,9 +122,11 @@ impl ActorState {
                     }
                 }
                 if started.elapsed() >= deadline {
-                    let card_label = card_id
-                        .as_deref()
-                        .map_or_else(String::new, |card| format!("card `{card}`: "));
+                    let card_label = card_id.as_deref().map_or_else(String::new, |card| {
+                        let label =
+                            crate::gpu::card_label(card, witness.selected_gpu_card(card).as_ref());
+                        format!("card `{label}`: ")
+                    });
                     let numbers = match witness.sample_for_card(card_id.as_deref()).await {
                         Ok(sample) if sample.used_gib < 0.0 => {
                             // The timeout names the garbage it actually saw —

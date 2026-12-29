@@ -1773,3 +1773,81 @@ async fn pooled_explicit_pin_to_a_missing_card_fails_closed() {
         "the missing pin installs nothing: {status:?}"
     );
 }
+
+#[tokio::test]
+async fn pooled_refusals_name_cards_by_short_model_label() {
+    let pro_id = "GPU-pro";
+    let display_id = "GPU-display";
+    let pro = simpleharn::gpu::SelectedGpu::from_card(simpleharn::gpu::GpuCard {
+        index: 1,
+        uuid: pro_id.to_string(),
+        pci_bus_id: "00000000:03:00.0".to_string(),
+        name: "NVIDIA RTX PRO 5000 72GB Blackwell".to_string(),
+        total_gib: 71.69,
+        display_active: Some(false),
+        display_connected: Some(false),
+    });
+    let display = simpleharn::gpu::SelectedGpu::from_card(simpleharn::gpu::GpuCard {
+        index: 0,
+        uuid: display_id.to_string(),
+        pci_bus_id: "00000000:01:00.0".to_string(),
+        name: "NVIDIA GeForce RTX 5070 Ti".to_string(),
+        total_gib: 15.92,
+        display_active: Some(true),
+        display_connected: Some(true),
+    });
+
+    // Auto placement refusal: both cards are too full, and the message must
+    // name the short labels, never the configured ids.
+    let witness = Arc::new(CardWitness::new(
+        vec![(pro_id, pro.clone()), (display_id, display.clone())],
+        vec![
+            (pro_id, Ok(sample(71.69, 69.0, Vec::new()))),
+            (display_id, Ok(sample(15.92, 4.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card(pro_id, CardRole::Compute, Some(2.0), true),
+        gpu_card(display_id, CardRole::Display, Some(4.0), true),
+    ]);
+    let handle = pool_harness(cfg, &[("m", CategoryId::Work, "vram_gb: 9\n")], witness);
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("both cards are short");
+    let message = error.to_string();
+    assert!(message.contains("card `GPU1-RTX-PRO-5000`"), "{message}");
+    assert!(message.contains("card `GPU0-RTX-5070-TI`"), "{message}");
+    assert!(
+        !message.contains(pro_id) && !message.contains(display_id),
+        "refusal must not leak configured ids: {message}"
+    );
+
+    // Display-only placement refusal also uses the short label.
+    let witness = Arc::new(CardWitness::new(
+        vec![(pro_id, pro), (display_id, display)],
+        vec![
+            (pro_id, Ok(sample(71.69, 0.0, Vec::new()))),
+            (display_id, Ok(sample(15.92, 4.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card(pro_id, CardRole::Compute, Some(2.0), true),
+        gpu_card(display_id, CardRole::Display, Some(4.0), false),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[("m", CategoryId::Work, "vram_gb: 4\ngpu: GPU-display\n")],
+        witness,
+    );
+    let error = handle
+        .swap("m", CategoryId::Work)
+        .await
+        .expect_err("display-only pin refuses");
+    let message = error.to_string();
+    assert!(message.contains("GPU0-RTX-5070-TI"), "{message}");
+    assert!(
+        !message.contains(display_id),
+        "placement refusal must not leak the configured id: {message}"
+    );
+}

@@ -102,6 +102,62 @@ pub enum RowPlacement {
     KeepVisible,
 }
 
+/// Returns the short operator-facing label for a card, matching the control
+/// page: `GPU<index>-<model>` (for example `GPU1-RTX-PRO-5000`), or the stable
+/// configured id when the card has no resolved inventory metadata.
+///
+/// The label is deliberately derived from NVML metadata rather than the raw
+/// UUID so logs, refusals, and the UI name the same card the same way.
+#[must_use]
+pub(crate) fn card_label(card_id: &str, selected: Option<&SelectedGpu>) -> String {
+    let Some(selected) = selected else {
+        return card_id.to_string();
+    };
+    // Mock/test metadata sometimes uses the configured id as its name; do not
+    // turn that into a synthetic `GPU0-GPU-a` badge.
+    if selected.name.as_deref() == Some(card_id) {
+        return card_id.to_string();
+    }
+    let Some(model) = selected.name.as_deref().and_then(short_card_model_name) else {
+        return card_id.to_string();
+    };
+    format!("GPU{}-{}", selected.index, model)
+}
+
+/// Reduces an NVML model name to the short uppercase badge component:
+/// `NVIDIA GeForce RTX 5070 Ti` -> `RTX-5070-TI`,
+/// `NVIDIA RTX PRO 5000 72GB Blackwell` -> `RTX-PRO-5000`.
+fn short_card_model_name(name: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for token in name.split_whitespace() {
+        if parts.is_empty() && token.eq_ignore_ascii_case("NVIDIA") {
+            continue;
+        }
+        if parts.is_empty() && token.eq_ignore_ascii_case("GeForce") {
+            continue;
+        }
+        if is_capacity_token(token) {
+            break;
+        }
+        parts.push(token);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("-").to_ascii_uppercase())
+}
+
+/// True for a VRAM-capacity token such as `72GB`; such tokens and anything
+/// after them are not part of the short badge name.
+fn is_capacity_token(token: &str) -> bool {
+    let trimmed = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(digits) = lower.strip_suffix("gb") else {
+        return false;
+    };
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
 /// The CUDA device order that makes numeric CUDA indices follow the NVML PCI
 /// bus order. The harness sets this on every pinned process child.
 pub const CUDA_DEVICE_ORDER: &str = "PCI_BUS_ID";
@@ -773,5 +829,47 @@ mod tests {
             row_placement("mock", &disagreeing, 1).expect("other engines always use the env pin"),
             RowPlacement::PinViaEnv
         );
+    }
+
+    /// The operator-facing card label names the model and NVML index, matching
+    /// the control page; an unresolved or id-shaped mock falls back to the id.
+    #[test]
+    fn card_labels_use_index_and_short_model_name() {
+        let pro = SelectedGpu::from_card(GpuCard {
+            index: 1,
+            uuid: "GPU-pro".to_string(),
+            pci_bus_id: "00000000:03:00.0".to_string(),
+            name: "NVIDIA RTX PRO 5000 72GB Blackwell".to_string(),
+            total_gib: 72.0,
+            display_active: Some(false),
+            display_connected: Some(false),
+        });
+        assert_eq!(card_label("GPU-pro", Some(&pro)), "GPU1-RTX-PRO-5000");
+
+        let display = SelectedGpu::from_card(GpuCard {
+            index: 0,
+            uuid: "GPU-display".to_string(),
+            pci_bus_id: "00000000:01:00.0".to_string(),
+            name: "NVIDIA GeForce RTX 5070 Ti".to_string(),
+            total_gib: 16.0,
+            display_active: Some(true),
+            display_connected: Some(true),
+        });
+        assert_eq!(
+            card_label("GPU-display", Some(&display)),
+            "GPU0-RTX-5070-TI"
+        );
+
+        assert_eq!(card_label("GPU-missing", None), "GPU-missing");
+        let mock = SelectedGpu::from_card(GpuCard {
+            index: 0,
+            uuid: "GPU-a".to_string(),
+            pci_bus_id: "0000:01:00.0".to_string(),
+            name: "GPU-a".to_string(),
+            total_gib: 16.0,
+            display_active: Some(false),
+            display_connected: Some(false),
+        });
+        assert_eq!(card_label("GPU-a", Some(&mock)), "GPU-a");
     }
 }

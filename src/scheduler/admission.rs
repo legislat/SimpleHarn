@@ -88,19 +88,6 @@ fn candidate_preference(
     b.index.cmp(&a.index)
 }
 
-/// Wraps one admission refusal in the target card identity so the refusal names
-/// the card beside its numeric blockers. Single-card mode keeps the unwrapped
-/// shape.
-fn card_admission_error(card_id: Option<&str>, error: AdmissionError) -> AdmissionError {
-    match card_id {
-        Some(card) => AdmissionError::Card {
-            card: card.to_string(),
-            inner: Box::new(error),
-        },
-        None => error,
-    }
-}
-
 /// How many recent confirmed releases the wait-estimate ring keeps. Bounded by
 /// design (same posture as the log ring): the median answers a refusal, and 32
 /// confirmed releases describe recent release behavior as well as a longer
@@ -344,10 +331,11 @@ impl ActorState {
     pub(super) fn placement_refusal(&self, entry: &ModelEntry) -> Option<(String, AdmissionError)> {
         if !self.pool_mode() {
             let card = entry.gpu.card_id()?.to_string();
+            let label = self.card_display_label(&card);
             return Some((
-                card.clone(),
+                label.clone(),
                 AdmissionError::CardPlacement {
-                    card,
+                    card: label,
                     reason: "harness `gpu` card pin requires `gpu_mode: pool`; use `auto` or \
                              the single-card selector"
                         .to_string(),
@@ -356,10 +344,15 @@ impl ActorState {
         }
         if let Some(conflict) = entry.engine_placement_conflict() {
             let card = entry.gpu.card_id().unwrap_or("auto").to_string();
+            let label = if card == "auto" {
+                card.clone()
+            } else {
+                self.card_display_label(&card)
+            };
             return Some((
-                card.clone(),
+                label.clone(),
                 AdmissionError::CardPlacement {
-                    card,
+                    card: label,
                     reason: format!(
                         "harness `gpu` placement conflicts with engine-side {conflict}; \
                          pool mode owns card placement"
@@ -369,20 +362,21 @@ impl ActorState {
         }
         let card_id = entry.gpu.card_id()?;
         let card = card_id.to_string();
+        let label = self.card_display_label(&card);
         let Some(config) = self.cfg.gpu_card(card_id) else {
             return Some((
-                card.clone(),
+                label.clone(),
                 AdmissionError::CardPlacement {
-                    card,
+                    card: label,
                     reason: "unknown card: no configured `gpus[]` entry has this id".to_string(),
                 },
             ));
         };
         if !config.enabled {
             return Some((
-                card.clone(),
+                label.clone(),
                 AdmissionError::CardPlacement {
-                    card,
+                    card: label,
                     reason: "disabled card: `enabled` is false".to_string(),
                 },
             ));
@@ -393,9 +387,34 @@ impl ActorState {
             } else {
                 "`allow_inference` is false".to_string()
             };
-            return Some((card.clone(), AdmissionError::CardPlacement { card, reason }));
+            return Some((
+                label.clone(),
+                AdmissionError::CardPlacement {
+                    card: label,
+                    reason,
+                },
+            ));
         }
         None
+    }
+
+    /// The short operator-facing card label used by refusals and logs, matching
+    /// the control page. An unresolved card keeps its stable configured id.
+    pub(super) fn card_display_label(&self, card_id: &str) -> String {
+        crate::gpu::card_label(card_id, self.witness.selected_gpu_card(card_id).as_ref())
+    }
+
+    /// Wraps one admission refusal in the target card label so the refusal names
+    /// the card beside its numeric blockers. Single-card mode keeps the unwrapped
+    /// shape.
+    fn card_admission_error(&self, card_id: Option<&str>, error: AdmissionError) -> AdmissionError {
+        match card_id {
+            Some(card) => AdmissionError::Card {
+                card: self.card_display_label(card),
+                inner: Box::new(error),
+            },
+            None => error,
+        }
     }
 
     /// Arms a registered load row: takes over its slot, books the need, records the
@@ -627,10 +646,9 @@ impl ActorState {
                 .err()
                 .map_or_else(|| "no sample".to_string(), String::clone);
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(card_admission_error(
-                card_ref,
-                AdmissionError::WitnessUnavailable { reason },
-            ));
+            let error = SchedulerError::Admission(
+                self.card_admission_error(card_ref, AdmissionError::WitnessUnavailable { reason }),
+            );
             self.log_refusal(job_id, &error, "witness");
             self.finish(job_id, Err(error), "witness down");
             return;
@@ -645,7 +663,7 @@ impl ActorState {
         if let Ok(sample) = &sample {
             if sample.used_gib < 0.0 {
                 self.step(job_id, SwapState::AdmitFail);
-                let error = SchedulerError::Admission(card_admission_error(
+                let error = SchedulerError::Admission(self.card_admission_error(
                     card_ref,
                     AdmissionError::WitnessUnavailable {
                         reason: format!("unreadable witness reading: {} GiB used", sample.used_gib),
@@ -785,7 +803,7 @@ impl ActorState {
         // "fits". An unreadable reading is named as one (fail closed, §0.3).
         if !free.0.is_finite() {
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(card_admission_error(
+            let error = SchedulerError::Admission(self.card_admission_error(
                 card_ref,
                 AdmissionError::WitnessUnavailable {
                     reason: format!("unreadable witness reading: {} GiB free", free.0),
@@ -800,10 +818,9 @@ impl ActorState {
         // every NaN comparison is false, which would read as "fits".
         if need.0.is_nan() || floor.is_some_and(|f| !f.is_finite()) {
             self.step(job_id, SwapState::AdmitFail);
-            let error = SchedulerError::Admission(card_admission_error(
-                card_ref,
-                AdmissionError::UnderSpecified,
-            ));
+            let error = SchedulerError::Admission(
+                self.card_admission_error(card_ref, AdmissionError::UnderSpecified),
+            );
             self.log_refusal(job_id, &error, "bad-size");
             self.finish(job_id, Err(error), "under-specified");
             return;
@@ -854,7 +871,7 @@ impl ActorState {
                     blockers: holders,
                     wait_hint: self.wait_hint(job_id),
                 };
-                let error = card_admission_error(card_ref, error);
+                let error = self.card_admission_error(card_ref, error);
                 self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                 self.finish(
                     job_id,
@@ -1054,7 +1071,7 @@ impl ActorState {
                             facts: Box::new(facts),
                             blockers,
                         };
-                        let error = card_admission_error(card_ref, error);
+                        let error = self.card_admission_error(card_ref, error);
                         self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                         self.finish(
                             job_id,
@@ -1163,7 +1180,7 @@ impl ActorState {
                                 wait_hint,
                             },
                         };
-                        let error = card_admission_error(card_ref, error);
+                        let error = self.card_admission_error(card_ref, error);
                         self.log_refusal(job_id, &SchedulerError::Admission(error.clone()), "gate");
                         self.finish(
                             job_id,
@@ -1251,11 +1268,12 @@ impl ActorState {
         };
         let requested = placement.card_id().map(str::to_string);
         if let Some(requested_id) = requested {
+            let requested_label = self.card_display_label(&requested_id);
             let Some(config) = self.cfg.gpu_card(&requested_id) else {
                 self.refuse_placement(
                     job_id,
                     AdmissionError::CardPlacement {
-                        card: requested_id.clone(),
+                        card: requested_label,
                         reason: "unknown card: no configured `gpus[]` entry has this id"
                             .to_string(),
                     },
@@ -1263,11 +1281,12 @@ impl ActorState {
                 return;
             };
             let card_id = config.id.trim().to_string();
+            let label = self.card_display_label(&card_id);
             if !config.enabled {
                 self.refuse_placement(
                     job_id,
                     AdmissionError::CardPlacement {
-                        card: card_id.clone(),
+                        card: label.clone(),
                         reason: "disabled card: `enabled` is false".to_string(),
                     },
                 );
@@ -1282,7 +1301,7 @@ impl ActorState {
                 self.refuse_placement(
                     job_id,
                     AdmissionError::CardPlacement {
-                        card: card_id.clone(),
+                        card: label.clone(),
                         reason,
                     },
                 );
@@ -1299,7 +1318,7 @@ impl ActorState {
                 self.refuse_placement(
                     job_id,
                     AdmissionError::CardPlacement {
-                        card: card_id.clone(),
+                        card: label.clone(),
                         reason,
                     },
                 );
@@ -1343,18 +1362,19 @@ impl ActorState {
             .unwrap_or((0.0, false, crate::model::VramGate::default()));
         let whole = matches!(gate, crate::model::VramGate::Whole);
         for card_id in &candidates {
+            let label = self.card_display_label(card_id);
             let Some(config) = self.cfg.gpu_card(card_id) else {
-                deficits.push(format!("card `{card_id}`: not configured"));
+                deficits.push(format!("card `{label}`: not configured"));
                 continue;
             };
             let Some(result) = samples.get(card_id.as_str()) else {
-                deficits.push(format!("card `{card_id}`: no sample"));
+                deficits.push(format!("card `{label}`: no sample"));
                 continue;
             };
             let sample = match result {
                 Ok(sample) => sample,
                 Err(reason) => {
-                    deficits.push(format!("card `{card_id}`: unavailable ({reason})"));
+                    deficits.push(format!("card `{label}`: unavailable ({reason})"));
                     continue;
                 }
             };
@@ -1363,7 +1383,7 @@ impl ActorState {
                 || sample.total_gib <= 0.0
                 || sample.used_gib < 0.0
             {
-                deficits.push(format!("card `{card_id}`: unreadable witness reading"));
+                deficits.push(format!("card `{label}`: unreadable witness reading"));
                 continue;
             }
             let Some(selected) = self.witness.selected_gpu_card(card_id) else {
@@ -1371,7 +1391,7 @@ impl ActorState {
                     .witness
                     .card_resolution_error(card_id)
                     .unwrap_or_else(|| "witness could not resolve the card".to_string());
-                deficits.push(format!("card `{card_id}`: {reason}"));
+                deficits.push(format!("card `{label}`: {reason}"));
                 continue;
             };
             let reserve = self.cfg.card_reserve_gb(config);
@@ -1414,11 +1434,11 @@ impl ActorState {
                     .map(|holder| format!("{} ({})", holder.model, holder.reason))
                     .collect::<Vec<_>>()
                     .join(", ");
-                deficits.push(format!("card `{card_id}`: whole-machine holders {names}"));
+                deficits.push(format!("card `{label}`: whole-machine holders {names}"));
             } else {
                 let deficit = (required - available).max(0.0);
                 deficits.push(format!(
-                    "card `{card_id}`: need {required:.1} GiB, available {available:.1} GiB, \
+                    "card `{label}`: need {required:.1} GiB, available {available:.1} GiB, \
                      deficit {deficit:.1} GiB"
                 ));
             }
@@ -1445,7 +1465,7 @@ impl ActorState {
             self.refuse_placement(
                 job_id,
                 AdmissionError::CardPlacement {
-                    card: chosen.clone(),
+                    card: self.card_display_label(&chosen),
                     reason,
                 },
             );
