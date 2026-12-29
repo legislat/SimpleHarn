@@ -491,10 +491,11 @@ const driver = `
     check("pool renders one VRAM bar per readable card", cardBars.length === 1,
       cardBars.map(textOf).join(" || "));
     const badges = findAll(memEl, "span", "sh-card-badge").map(textOf);
-    check("pool renders a badge per card",
-      badges.length === 2 &&
+    check("pool renders a badge per card and for RAM",
+      badges.length === 3 &&
         badges.some((b) => b.indexOf("GPU1-RTX-5000-PRO") >= 0) &&
-        badges.some((b) => b.indexOf("GPU0-RTX-5070-TI") >= 0),
+        badges.some((b) => b.indexOf("GPU0-RTX-5070-TI") >= 0) &&
+        badges.some((b) => b === "RAM"),
       badges.join(" || "));
     const bookedBadges = findAll(memEl, "span", "sh-card-booked").map(textOf);
     check("pool shows the booked value",

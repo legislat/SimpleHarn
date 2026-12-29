@@ -569,7 +569,11 @@ function renderMemory(status) {
     paintRam(mem);
     volatilePainters.push(paintRam);
     bars.push(
-      el("span", { class: "sh-mem-name" }, text("RAM")),
+      el(
+        "div",
+        { class: "sh-card-head" },
+        el("span", { class: "sh-card-badge" }, text("RAM")),
+      ),
       el("div", { class: "sh-bar", "data-tone": "ram" }, ramFill),
       ramValue,
     );

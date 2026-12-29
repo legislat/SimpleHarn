@@ -70,7 +70,8 @@ pending.
 - Pool card badges use the NVML index and short card model name (for example
   `GPU1-RTX-5000-PRO`) instead of the full UUID. The stable id remains the SSE
   DOM key. Card and RAM bars share one label/bar/value grid track so every bar
-  starts and ends on the same axis. Admission refusals and job logs use the
+  starts and ends on the same axis; RAM uses the same badge style as the GPU
+  labels. Admission refusals and job logs use the
   same short card label, with the stable configured id as the unresolved-card
   fallback.
 
