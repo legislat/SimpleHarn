@@ -397,7 +397,7 @@ function renderMemory(status) {
   const cards = Array.isArray(mem.cards) ? mem.cards : null;
   if (cards && cards.length > 0) {
     for (const card of cards) {
-      const head = el("div", { class: "sh-card-head" });
+      const head = el("div", { class: "sh-card-head", "data-card": card.id });
       head.append(
         el(
           "span",
@@ -424,12 +424,10 @@ function renderMemory(status) {
           text("Card " + cardLabel(card) + " memory unavailable" + code),
         );
         note.setAttribute("title", "source: " + (card.source || "unavailable"));
-        bars.push(
-          el("div", { class: "sh-card-mem", "data-card": card.id }, head, note),
-        );
+        bars.push(head, note);
         continue;
       }
-      const label = el("label", {});
+      const label = el("label", { class: "sh-mem-value" });
       const fill = el("i", {});
       const hatch = el("u", { class: "sh-reserve" });
       const paintCard = (m) => {
@@ -464,13 +462,9 @@ function renderMemory(status) {
       paintCard(mem);
       volatilePainters.push(paintCard);
       bars.push(
-        el(
-          "div",
-          { class: "sh-card-mem", "data-card": card.id },
-          head,
-          label,
-          el("div", { class: "sh-bar", "data-tone": "observed" }, fill, hatch),
-        ),
+        head,
+        el("div", { class: "sh-bar", "data-tone": "observed" }, fill, hatch),
+        label,
       );
     }
   }
@@ -488,7 +482,7 @@ function renderMemory(status) {
     // page must degrade one label, not repaint nothing (review 2026-10-31).
     const observedOf = (m) => Math.min(100, (m.observed_used_gb / m.total_gb) * 100);
     const reservePct = (mem.reserve_gb / mem.total_gb) * 100;
-    const label = el("label", {});
+    const label = el("label", { class: "sh-mem-value" });
     const fill = el("i", {});
     // Compaction (operator 2026-11-01): the bar label carries only the number the
     // operator reads; the honesty sentence - source, attribution, booking, reserve
@@ -515,20 +509,17 @@ function renderMemory(status) {
     paint(mem);
     volatilePainters.push(paint);
     bars.push(
+      el("span", { class: "sh-mem-name" }, text("GPU")),
       el(
         "div",
-        {},
-        label,
-        el(
-          "div",
-          { class: "sh-bar", "data-tone": "observed" },
-          fill,
-          el("u", {
-            class: "sh-reserve",
-            style: `left:${(100 - reservePct).toFixed(2)}%;width:${reservePct.toFixed(2)}%`,
-          }),
-        ),
+        { class: "sh-bar", "data-tone": "observed" },
+        fill,
+        el("u", {
+          class: "sh-reserve",
+          style: `left:${(100 - reservePct).toFixed(2)}%;width:${reservePct.toFixed(2)}%`,
+        }),
       ),
+      label,
     );
   }
   // The witness is down: show no bar and no measured number. The configured
@@ -551,15 +542,15 @@ function renderMemory(status) {
   // the whole bar when the platform cannot sample it, rather than show zeros. The
   // used number gates too: a total without a reading is not a bar (review F5).
   if (mem.ram_total_gb && mem.ram_used_gb != null) {
-    const ramLabel = el("label", {});
+    const ramValue = el("span", { class: "sh-mem-value" });
     const ramFill = el("i", {});
     const paintRam = (m) => {
-      ramLabel.setAttribute(
+      ramValue.setAttribute(
         "title",
         `RAM ${m.ram_used_gb.toFixed(1)} / ${m.ram_total_gb.toFixed(0)} GiB (host, informational)`,
       );
-      ramLabel.replaceChildren(
-        text(`RAM ${m.ram_used_gb.toFixed(1)} / ${m.ram_total_gb.toFixed(0)} GiB`),
+      ramValue.replaceChildren(
+        text(`${m.ram_used_gb.toFixed(1)} / ${m.ram_total_gb.toFixed(0)} GiB`),
       );
       ramFill.setAttribute(
         "style",
@@ -569,7 +560,9 @@ function renderMemory(status) {
     paintRam(mem);
     volatilePainters.push(paintRam);
     bars.push(
-      el("div", {}, ramLabel, el("div", { class: "sh-bar", "data-tone": "ram" }, ramFill)),
+      el("span", { class: "sh-mem-name" }, text("RAM")),
+      el("div", { class: "sh-bar", "data-tone": "ram" }, ramFill),
+      ramValue,
     );
   }
   return el("div", { class: "sh-mem" }, ...bars);

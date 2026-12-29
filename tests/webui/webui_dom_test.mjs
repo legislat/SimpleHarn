@@ -500,6 +500,10 @@ const driver = `
     check("pool shows the booked value",
       bookedBadges.length === 1 && bookedBadges[0].indexOf("booked 3.5 GiB") >= 0,
       bookedBadges.join(" || "));
+    const memTrack = memEl.children.map((c) => c.attrs.class || "");
+    check("pool rows share one label/bar/value track",
+      memTrack.slice(0, 3).join("|") === "sh-card-head|sh-bar|sh-mem-value",
+      memTrack.join("|"));
     check("pool keeps the reserve hatch",
       findAll(memEl, "u", "sh-reserve").length === 1,
       String(findAll(memEl, "u", "sh-reserve").length));

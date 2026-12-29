@@ -429,26 +429,34 @@ header.sh-header {
 /* Memory bars: ledger numbers labeled honestly (NVML witness is not wired yet). */
 .sh-mem {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.8rem;
+  /* Variant A: one shared track for every memory bar. The left column holds the
+     card badge/booked annotation (or RAM), the middle column is the bar, and
+     the right column carries the numeric reading. */
+  grid-template-columns: minmax(13rem, 16rem) minmax(0, 1fr) minmax(7rem, auto);
+  align-items: center;
+  gap: 0.35rem 0.8rem;
   margin-top: 0.7rem;
+}
+.sh-mem > .sh-mem-unavailable {
+  grid-column: 1 / -1;
+  align-self: center;
+  padding-bottom: 0;
+}
+.sh-mem > .sh-card-head + .sh-mem-unavailable {
+  grid-column: 2 / -1;
 }
 .sh-mem-unavailable {
   font-size: 0.75rem;
   color: var(--pico-muted-color);
-  align-self: end;
-  padding-bottom: 0.2rem;
-}
-.sh-card-mem {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  align-self: center;
+  padding-bottom: 0;
 }
 .sh-card-head {
   display: flex;
   align-items: center;
   gap: 0.35rem;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .sh-card-badge {
   font-size: 0.7rem;
@@ -462,10 +470,31 @@ header.sh-header {
   font-size: 0.7rem;
   color: var(--pico-muted-color);
 }
-.sh-card-mem > label {
+.sh-mem-name {
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sh-mem-value {
   font-size: 0.75rem;
   color: var(--pico-muted-color);
   display: block;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .sh-mem {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sh-mem > .sh-mem-unavailable,
+  .sh-mem > .sh-card-head + .sh-mem-unavailable {
+    grid-column: auto;
+  }
+  .sh-mem-value {
+    text-align: left;
+  }
 }
 
 .sh-bar { height: 10px; border-radius: 6px; background: var(--pico-card-border-color); overflow: hidden; position: relative; }
@@ -534,7 +563,7 @@ table.sh-models :is(th, td):first-child:not(.sh-empty) { padding-left: 0; }
   white-space: nowrap;
 }
 .sh-extlog input { margin: 0; }
-.sh-mem label { font-size: 0.75rem; color: var(--pico-muted-color); display: block; margin-bottom: 0.2rem; }
+.sh-mem label.sh-mem-value { font-size: 0.75rem; color: var(--pico-muted-color); display: block; }
 
 /* The model table fills the panel; the strip above it is the tab row (2026-11-01). */
 .sh-tabpanel {

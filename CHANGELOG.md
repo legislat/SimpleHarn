@@ -69,7 +69,8 @@ pending.
   `mem.cards[]` is absent.
 - Pool card badges use the NVML index and short card model name (for example
   `GPU1-RTX-PRO-5000`) instead of the full UUID. The stable id remains the SSE
-  DOM key.
+  DOM key. Card and RAM bars share one label/bar/value grid track so every bar
+  starts and ends on the same axis.
 
 ### Changed
 
