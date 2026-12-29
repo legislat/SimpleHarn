@@ -114,7 +114,7 @@ in `ModelConf` beside the exe, then rescan or restart.
 | `basalt_cwd` | **Required for basalt**: the Basalt source-root directory. It must be an absolute path to an existing directory. The `-m serve.server` module resolves from this working directory. |
 | `basalt_exe` | **Required for basalt**: the engine binary. It must be an absolute path to an existing file, and the harness passes it as `--engine-bin`. |
 | `basalt_vision` | Image input: `off` (default), `dynamic`, `cpu`, or a GPU number as nvidia-smi spells it. Rendered into the config's model entry as `vision`, never into argv: vision files are a harness decision, so `--vision` stays refused in `basalt_engine_args`. |
-| `basalt_parallel` | Optional slot count rendered into the config's model entry as `max-running`: a whole number `1..=8`, default `1`. It changes the KV footprint, so the row's declared cost must match it. |
+| `basalt_parallel` | Optional slot count: a whole number `1..=8`, default `1`. At `1` or when absent, the config's model entry omits `max-running` (GLM rows reject the key and the server already uses one slot); values above `1` render `max-running`. It changes the KV footprint, so the row's declared cost must match it. |
 | `basalt_engine_args` | Comma-separated engine flags appended to the launch line; each entry is exactly one word. Long options only (`--flag` or `--flag=value`). The harness refuses a server-owned flag by exact name and says which mechanism owns that decision. |
 | `basalt_sampling` | One JSON object of launch-time sampling defaults and generation budgets, keyed by the server's dash spelling (`temperature`, `top-p`, `top-k`, `min-p`, presence/frequency/repetition penalty, penalty-last-n, seed, `reasoning-budget-tokens`, `thinking-loop-tokens`, `answer-room`); values are numbers. `answer-room` alone also accepts the string `auto`: it takes `auto` or a whole number of tokens, and no boolean. Rendered into the config's model entry, never into argv. |
 | `maya_python` | **Required for maya**: the interpreter `.exe`. It must be an absolute path to an existing file, and it is the program the harness launches. |
@@ -436,9 +436,10 @@ other parent environment passes.
 
 The harness renders the config itself. It is the v2 shape the current
 server requires: `{"version": 2, "models": [<one model entry>]}`. The model
-entry carries the three always-present launch figures: the `alias`, the
-absolute `.basalt` model path, and `max-running`. It also carries `vision` when
-`basalt_vision` is set, and every `basalt_sampling` default when set. The
+entry always carries the `alias` and the absolute `.basalt` model path; when
+`basalt_parallel` is above `1` it also carries `max-running` with that value,
+and at the single-slot default the key is omitted. It also carries `vision`
+when `basalt_vision` is set, and every `basalt_sampling` default when set. The
 render is staged under `.simpleharn\basalt-profiles` beside the exe
 (content-addressed `<model>-<hash>.json`, atomic write, keep-N prune). The
 spawn rewrites

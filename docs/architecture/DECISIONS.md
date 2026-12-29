@@ -867,3 +867,10 @@ references still resolve. Every entry carries one status prefix:
   model is the approved target for v1.7.2 and v1.8.0; shipped v1.7.1 remains
   single-card. Detail in `docs/architecture/SCHEDULER_ACTOR.md` | 2026-12-29 |
   operator ruling 2026-12-29
+- **Accepted** Basalt single-slot `max-running` omission (operator task
+  2026-12-29): `basalt_parallel: 1` and the absent/default case omit the staged
+  model-entry `max-running` key because Basalt 0.12.0 GLM rows reject it and the
+  server already uses one slot; `basalt_parallel > 1` keeps the key. Validation
+  stays `1..=8`, `--max-running` remains harness-forced, and `--parallel` stays
+  refused. Detail in `docs/reference/MODELS.md` "Basalt engines" | 2026-12-29 |
+  operator task TASK-BASALT-MAX-RUNNING

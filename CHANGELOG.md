@@ -90,6 +90,9 @@ pending.
   non-whole load. A WORK request can evict RP/AUX holders on the target card
   instead of failing with a placement refusal while those victims still hold
   the VRAM.
+- Basalt rows with `basalt_parallel: 1` omit the staged model-entry
+  `max-running` key; Basalt 0.12.0 GLM rows accept the config and the server
+  uses its default one slot. Values above `1` still render `max-running`.
 
 Security: none
 

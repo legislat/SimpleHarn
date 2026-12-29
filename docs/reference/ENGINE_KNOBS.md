@@ -95,7 +95,7 @@ the checked-in manifest the gate reads.
 | `sampling defaults and generation budgets` | typed | `basalt_sampling:` (JSON map) |
 | `host`, `port`, `api-key`, `cors-*`, `browser`, telemetry | forced | Bind, key, CORS, browser, and telemetry are harness-owned |
 | `gpu`, min-free-VRAM, idle lifecycle | forced | Admission and residency are harness-owned; `--gpu-mode` and `--gpu-share` stay open in `basalt_engine_args:` |
-| `--max-running`, `--parallel` | forced | Slot concurrency is harness-forced through `basalt_parallel:` |
+| `--max-running`, `--parallel` | forced | Slot concurrency is harness-forced through `basalt_parallel:`; `max-running` is omitted at the single-slot default |
 
 ## maya
 
@@ -134,4 +134,3 @@ the checked-in manifest the gate reads.
 not by `serve.server`, which the harness launches directly. It is not a serve
 knob: the harness does not render `strata_gpus_asked`, and the import reports
 `gpus_asked` as launcher-only instead of emitting a row key.
-
