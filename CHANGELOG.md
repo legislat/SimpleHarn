@@ -85,6 +85,10 @@ pending.
 
 - CPU-resident rows (`cpu_offload: true`) load in pool mode without requiring a
   GPU target card or receiving a CUDA pin.
+- Auto placement counts same-card evictable victims before refusing a
+  non-whole load. A WORK request can evict RP/AUX holders on the target card
+  instead of failing with a placement refusal while those victims still hold
+  the VRAM.
 
 Security: none
 

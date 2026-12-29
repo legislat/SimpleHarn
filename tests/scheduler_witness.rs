@@ -1851,3 +1851,83 @@ async fn pooled_refusals_name_cards_by_short_model_label() {
         "placement refusal must not leak the configured id: {message}"
     );
 }
+
+#[tokio::test]
+async fn pooled_auto_work_evicts_rp_and_aux_on_the_same_card() {
+    let witness = Arc::new(CardWitness::new(
+        vec![
+            (
+                "GPU-a",
+                card_meta(1, "GPU-a", "00000000:03:00.0", 71.69, false),
+            ),
+            (
+                "GPU-b",
+                card_meta(0, "GPU-b", "00000000:01:00.0", 15.92, true),
+            ),
+        ],
+        vec![
+            ("GPU-a", Ok(sample(71.69, 20.0, Vec::new()))),
+            ("GPU-b", Ok(sample(15.92, 4.0, Vec::new()))),
+        ],
+    ));
+    let cfg = pool_config(vec![
+        gpu_card("GPU-a", CardRole::Compute, Some(2.0), true),
+        gpu_card("GPU-b", CardRole::Display, Some(4.0), false),
+    ]);
+    let handle = pool_harness(
+        cfg,
+        &[
+            ("rp", CategoryId::Rp, "vram_gb: 10\n"),
+            ("aux", CategoryId::Aux, "vram_gb: 10\n"),
+            ("work", CategoryId::Work, "vram_gb: 60\n"),
+        ],
+        witness.clone(),
+    );
+    handle.swap("rp", CategoryId::Rp).await.expect("rp loads");
+    handle
+        .swap("aux", CategoryId::Aux)
+        .await
+        .expect("aux loads");
+    wait_until(&handle, 10, |status| {
+        status
+            .slots
+            .iter()
+            .any(|s| s.model.as_deref() == Some("rp"))
+            && status
+                .slots
+                .iter()
+                .any(|s| s.model.as_deref() == Some("aux"))
+    })
+    .await;
+
+    // WORK auto placement must see the same-card RP/AUX victims and admit onto
+    // the PRO card. The old eligibility check only compared current available
+    // room and refused while the victims were still installed.
+    let pending = {
+        let handle = handle.clone();
+        tokio::spawn(async move { handle.swap("work", CategoryId::Work).await })
+    };
+    wait_until(&handle, 15, |status| {
+        status
+            .slots
+            .iter()
+            .all(|s| s.model.as_deref() != Some("rp") && s.model.as_deref() != Some("aux"))
+    })
+    .await;
+    // The mock witness reports the victims' bytes back; let the settle window
+    // re-gate WORK onto the freed card.
+    witness.set_sample("GPU-a", Ok(sample(71.69, 0.1, Vec::new())));
+    let reply = tokio::time::timeout(Duration::from_secs(15), pending)
+        .await
+        .expect("WORK settles after the victims release")
+        .expect("swap task alive")
+        .expect("WORK loads after evicting RP/AUX");
+    assert!(matches!(reply, Reply::Loaded(_)), "got {reply:?}");
+    wait_until(&handle, 10, |status| {
+        status
+            .slots
+            .iter()
+            .any(|s| s.model.as_deref() == Some("work") && s.card_id.as_deref() == Some("GPU-a"))
+    })
+    .await;
+}

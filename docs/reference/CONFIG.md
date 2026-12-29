@@ -97,7 +97,10 @@ inert: they change nothing, warn nothing, and grant nothing.
   checks the card's own fit. Its tie-break follows the actor model: configured
   total match, display-free, largest total, then UUID and resolved index. It
   never adds free memory across cards. A victim on another card supplies no
-  credit. The pool MVP does not split a model. Refusals and job logs label a
+  credit. A non-whole auto row may count same-card evictable victims when the
+  current reading alone is short; the chosen card then plans and releases those
+  victims before spawn. The pool MVP does not split a model. Refusals and job
+  logs label a
   resolved card by its NVML index and short model name (for example
   `GPU1-RTX-PRO-5000`); an unresolved card keeps its stable configured id.
   CPU-resident rows (`cpu_offload: true`) stay on the host RAM ladder and launch

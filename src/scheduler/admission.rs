@@ -1417,7 +1417,24 @@ impl ActorState {
             } else {
                 Vec::new()
             };
-            if available.is_finite() && available >= required && holders.is_empty() {
+            let fits_now = available.is_finite() && available >= required && holders.is_empty();
+            // A non-whole row may fit after evicting same-card victims. Auto
+            // placement must consider that room before declaring the card
+            // ineligible; the chosen card's `finish_admit` plans the same
+            // victims and releases them. A victim on another card supplies no
+            // credit because the planner is restricted to this card_id.
+            let evictable_room =
+                if !fits_now && !whole && available.is_finite() && holders.is_empty() {
+                    let deficit = (required - available).max(0.0);
+                    deficit > 0.0
+                        && matches!(
+                            self.plan_victims(job_id, deficit, Some(sample), Some(card_id)),
+                            VictimPlan::Planned(ref victims) if !victims.is_empty()
+                        )
+                } else {
+                    false
+                };
+            if fits_now || evictable_room {
                 let display = config.role == CardRole::Display
                     || selected.display_active == Some(true)
                     || selected.display_connected == Some(true);
